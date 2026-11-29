@@ -416,29 +416,40 @@ export function Documents() {
   const missingCount = missingDocs.length;
   const progressPercent = totalRequired > 0 ? Math.round((uploadedCount / totalRequired) * 100) : 100;
 
+  const additionalDocRequirements = useMemo(
+    () => allDocRequirements.filter((item) => Boolean(item.custom || item.traineeAdded)),
+    [allDocRequirements]
+  );
+
+  const matchesDocFilter = (item: any) => {
+    const doc = getDocItem(item.key);
+    const hasFile = Boolean(doc?.dataUrl || doc?.name || doc?.fileUrl);
+
+    // Status filter
+    if (statusFilter === 'attached' && !hasFile) return false;
+    if (statusFilter === 'missing' && hasFile) return false;
+
+    // Search query
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase().trim();
+      const matchTitle = item.title?.toLowerCase().includes(q);
+      const matchDesc = item.desc?.toLowerCase().includes(q);
+      const matchNum = String(item.num || '').includes(q);
+      const matchFile = doc?.name?.toLowerCase().includes(q);
+      const matchInstructor = (item as any).instructorDoc?.fileName?.toLowerCase().includes(q);
+      return Boolean(matchTitle || matchDesc || matchNum || matchFile || matchInstructor);
+    }
+
+    return true;
+  };
+
   const filteredDocRequirements = useMemo(() => {
-    return allDocRequirements.filter((item) => {
-      const doc = getDocItem(item.key);
-      const hasFile = Boolean(doc?.dataUrl || doc?.name || doc?.fileUrl);
+    return standardDocRequirements.filter(matchesDocFilter);
+  }, [standardDocRequirements, submittedDocs, statusFilter, searchQuery]);
 
-      // Status filter
-      if (statusFilter === 'attached' && !hasFile) return false;
-      if (statusFilter === 'missing' && hasFile) return false;
-
-      // Search query
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
-        const matchTitle = item.title?.toLowerCase().includes(q);
-        const matchDesc = item.desc?.toLowerCase().includes(q);
-        const matchNum = String(item.num || '').includes(q);
-        const matchFile = doc?.name?.toLowerCase().includes(q);
-        const matchInstructor = (item as any).instructorDoc?.fileName?.toLowerCase().includes(q);
-        return Boolean(matchTitle || matchDesc || matchNum || matchFile || matchInstructor);
-      }
-
-      return true;
-    });
-  }, [allDocRequirements, submittedDocs, statusFilter, searchQuery]);
+  const filteredAdditionalDocRequirements = useMemo(() => {
+    return additionalDocRequirements.filter(matchesDocFilter);
+  }, [additionalDocRequirements, submittedDocs, statusFilter, searchQuery]);
 
   useEffect(() => {
     setDocPage(1);
@@ -1648,6 +1659,553 @@ export function Documents() {
     return `${(num / (1024 * 1024)).toFixed(1)} MB`;
   };
 
+  const renderDocumentRow = (item: any) => {
+  const doc = getDocItem(item.key);
+  const resolvedFiles = doc ? resolveDocFiles(item.key, doc) : [];
+  const hasFile = Boolean(resolvedFiles.length > 0 || doc?.dataUrl || doc?.name || doc?.fileUrl);
+  const isPassed = doc?.status === 'passed' && hasFile;
+  const isPending = (doc?.status === 'pending' || doc?.status === 'submitted' || !doc?.status) && hasFile && !isPassed;
+  const isUploading = uploadingKey === item.key;
+  const Icon = item.icon || FileText;
+  const docCategory = doc ? getFileCategory(resolvedFiles[0]?.name || doc.name || doc.fileType || '') : 'other';
+  const isDragTarget = dragOverKey === item.key;
+
+  return (
+    <div
+      key={item.key}
+      onDragOver={(e) => handleDragOver(e, item.key)}
+      onDragLeave={handleDragLeave}
+      onDrop={(e) => handleDrop(e, item)}
+      className={`p-4 sm:p-5 transition-colors ${
+        isDragTarget
+          ? 'bg-blue-50/70 border-2 border-dashed border-blue-400'
+          : isPassed
+          ? 'hover:bg-emerald-50/20'
+          : hasFile
+          ? 'hover:bg-blue-50/20'
+          : 'hover:bg-slate-50/60'
+      }`}
+    >
+      <div className="flex flex-col gap-3.5">
+        {/* Top Row: Requirement Information & Status Badge */}
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          {/* Left: Requirement Information */}
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0 shadow-xs bg-gradient-to-br ${
+                item.color || 'from-blue-600 to-indigo-600'
+              }`}
+            >
+              <Icon size={18} />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider">
+                  DOC #{item.num}
+                </span>
+                {item.custom && (
+                  <span className="text-[9px] font-bold bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded border border-purple-200">
+                    Additional • Optional
+                  </span>
+                )}
+                <span className="text-[10px] text-slate-400 font-medium">
+                  • {item.allowedFileTypes?.length
+                      ? item.allowedFileTypes.map((t: string) => t.replace('.', '').toUpperCase()).join(', ')
+                      : 'PDF, DOCX, Pictures'} (Max {item.maxFileSize ? Math.round(item.maxFileSize / (1024 * 1024)) : 10}MB)
+                </span>
+              </div>
+              <h3 className="text-sm font-bold text-slate-900 leading-snug mt-0.5">{item.title}</h3>
+              <p className="text-xs text-slate-500 leading-relaxed mt-0.5" title={item.desc}>
+                {item.desc}
+              </p>
+
+              {/* Instructor Template Chip if provided */}
+              {(item as any).instructorDoc && (
+                <div className="mt-2 flex flex-col gap-1">
+                  <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-violet-50 border border-violet-200/80 text-violet-900 text-[11px] w-fit max-w-full flex-wrap">
+                    <FileText size={13} className="text-violet-600 shrink-0" />
+                    <span className="font-semibold truncate max-w-[220px]" title={(item as any).instructorDoc.fileName}>
+                      Template: {(item as any).instructorDoc.fileName}
+                    </span>
+                    {(item as any).instructorDoc.files && (item as any).instructorDoc.files.length > 1 && (
+                      <span className="px-1.5 py-0.5 rounded bg-violet-200/80 text-violet-900 font-extrabold text-[9px] shrink-0">
+                        {(item as any).instructorDoc.files.length} Files
+                      </span>
+                    )}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const docInfo = (item as any).instructorDoc;
+                          const instFiles: TraineeDocumentFile[] =
+                            docInfo.files && docInfo.files.length > 0
+                              ? docInfo.files.map((f: TraineeDocumentFile) => ({
+                                  ...f,
+                                  dataUrl: resolveSafeDocumentViewUrl(f.fileUrl || f.dataUrl || ''),
+                                  fileUrl: resolveSafeDocumentViewUrl(f.fileUrl || f.dataUrl || ''),
+                                }))
+                              : [
+                                  {
+                                    id: 'inst-file-0',
+                                    name: docInfo.fileName || `${item.key}_template.pdf`,
+                                    size: docInfo.fileSize,
+                                    dataUrl: resolveSafeDocumentViewUrl(docInfo.fileUrl || docInfo.dataUrl || ''),
+                                    fileUrl: resolveSafeDocumentViewUrl(docInfo.fileUrl || docInfo.dataUrl || ''),
+                                  },
+                                ];
+                          const firstInst = instFiles[0];
+                          setPreviewDoc({
+                            key: item.key,
+                            title: `Instructor Document: ${item.title}`,
+                            subtitle: firstInst.name,
+                            fileName: firstInst.name || `${item.key}_template.pdf`,
+                            dataUrl: firstInst.fileUrl || firstInst.dataUrl || '',
+                            fileSize: firstInst.size || docInfo.fileSize,
+                            status: 'passed',
+                            description: item.desc,
+                            notes: docInfo.notes,
+                            files: instFiles,
+                            activeFileIndex: 0,
+                          });
+                        }}
+                        className="text-violet-700 hover:text-violet-900 font-bold hover:underline cursor-pointer"
+                      >
+                        View{(item as any).instructorDoc.files?.length > 1 ? ` (${(item as any).instructorDoc.files.length})` : ''}
+                      </button>
+                      <span>•</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const docInfo = (item as any).instructorDoc;
+                          if (docInfo.files && docInfo.files.length > 1) {
+                            docInfo.files.forEach((f: TraineeDocumentFile) => {
+                              const u = resolveSafeDocumentViewUrl(f.fileUrl || f.dataUrl || '');
+                              if (u) downloadDocument(u, f.name);
+                            });
+                          } else {
+                            const url = resolveSafeDocumentViewUrl(docInfo.fileUrl || docInfo.dataUrl || '');
+                            downloadDocument(url, docInfo.fileName || `${item.key}_instructor_doc`);
+                          }
+                        }}
+                        className="text-violet-700 hover:text-violet-900 font-bold hover:underline cursor-pointer"
+                      >
+                        Download{(item as any).instructorDoc.files?.length > 1 ? ' All' : ''}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right: Clean Status Badge & Empty-State Actions */}
+          <div className="flex items-center gap-2 flex-wrap sm:justify-end shrink-0 self-start">
+            <span
+              className={`h-7 text-[11px] font-extrabold px-3 rounded-full border inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                isPassed
+                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                  : isPending
+                  ? 'bg-blue-100 text-blue-800 border-blue-300'
+                  : 'bg-amber-100 text-amber-800 border-amber-300'
+              }`}
+            >
+              {isPassed ? (
+                <>
+                  <Check size={12} className="stroke-[3]" /> APPROVED BY INSTRUCTOR
+                </>
+              ) : isPending ? (
+                <>
+                  <Clock size={11} className="animate-pulse" /> SUBMITTED TO INSTRUCTOR
+                </>
+              ) : (
+                <>
+                  <AlertTriangle size={11} /> PENDING SUBMISSION
+                </>
+              )}
+            </span>
+
+            {!hasFile && (
+              <div className="flex items-center gap-1.5">
+                {(item.custom || item.traineeAdded) && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => openEditDocDialog(item)}
+                      className="h-8 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer border border-slate-200 whitespace-nowrap"
+                      title="Edit document title or description"
+                    >
+                      <Edit2 size={12} /> Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveDoc(item.key)}
+                      className="h-8 w-8 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 inline-flex items-center justify-center transition-colors cursor-pointer border border-slate-200"
+                      title="Delete this document requirement"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </>
+                )}
+                <label
+                  htmlFor={`attach-doc-btn-${item.key}`}
+                  className={`h-8 px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer shadow-xs whitespace-nowrap ${
+                    isUploading
+                      ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                      : 'bg-blue-600 hover:bg-blue-700 text-white shadow-blue-200'
+                  }`}
+                >
+                  <Paperclip size={13} className={isUploading ? 'animate-spin' : ''} />
+                  {isUploading ? 'Uploading...' : 'Attach File(s)'}
+                  <input
+                    type="file"
+                    multiple
+                    id={`attach-doc-btn-${item.key}`}
+                    accept=".pdf,.doc,.docx,.docs,.jpg,.jpeg,.jfif,.png,.webp,.heic,image/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/octet-stream"
+                    onChange={(e) => {
+                      onSelectFiles(item.key, item.title, e.target.files, (item as any).instructorDoc?.fileName, false);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                    disabled={isUploading}
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Bottom Full-Width Attachment Slot / Per-File Chooser & Unified Action Toolbar */}
+        <div className="w-full min-w-0">
+          {hasFile && doc ? (
+            <div className="p-3 sm:px-4 sm:py-3.5 rounded-xl bg-slate-50/95 border border-slate-200/90 flex flex-col gap-3 min-w-0 overflow-hidden">
+              {/* Top Summary & Unified Action Toolbar */}
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 min-w-0">
+                {/* Attached File Summary */}
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  {resolvedFiles.length === 1 &&
+                  (docCategory === 'picture' ||
+                    resolvedFiles[0]?.fileUrl?.startsWith('data:image/') ||
+                    /\.(jpg|jpeg|png|webp|gif|bmp)$/i.test(resolvedFiles[0]?.name || '')) &&
+                  (resolvedFiles[0]?.fileUrl || resolvedFiles[0]?.dataUrl) ? (
+                    <button
+                      type="button"
+                      onClick={() => handlePreviewDoc(item.key, doc, item, 0)}
+                      className="w-11 h-11 rounded-lg overflow-hidden border border-slate-200 shrink-0 shadow-2xs bg-white cursor-pointer group relative"
+                      title={`Click to view ${resolvedFiles[0].name}`}
+                    >
+                      <img
+                        src={resolvedFiles[0].fileUrl || resolvedFiles[0].dataUrl}
+                        alt={resolvedFiles[0].name}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                      />
+                    </button>
+                  ) : (
+                    <div
+                      className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 shadow-2xs ${
+                        resolvedFiles.length > 1
+                          ? 'bg-purple-100 text-purple-700'
+                          : docCategory === 'picture'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : docCategory === 'doc'
+                          ? 'bg-indigo-100 text-indigo-700'
+                          : 'bg-blue-100 text-blue-700'
+                      }`}
+                    >
+                      {resolvedFiles.length > 1 ? (
+                        <Files size={17} />
+                      ) : docCategory === 'picture' ? (
+                        <ImageIcon size={16} />
+                      ) : docCategory === 'doc' ? (
+                        <FileText size={16} />
+                      ) : (
+                        <FileGeneric size={16} />
+                      )}
+                    </div>
+                  )}
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                      <p
+                        className="text-xs sm:text-sm font-bold text-slate-800 truncate"
+                        title={resolvedFiles.length === 1 ? resolvedFiles[0].name : doc.name}
+                      >
+                        {resolvedFiles.length > 1
+                          ? `${resolvedFiles.length} Attached Files & Images`
+                          : resolvedFiles[0]?.name || doc.name}
+                      </p>
+                      {resolvedFiles.length > 1 && (
+                        <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700 border border-purple-200 shrink-0">
+                          Choose a file below to view
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-500 mt-0.5 flex-wrap">
+                      <span className="shrink-0">
+                        {doc.uploadedAt ? new Date(doc.uploadedAt).toLocaleDateString() : 'Attached'}
+                      </span>
+                      {doc.size ? <span className="shrink-0">• {formatFileSize(doc.size)}</span> : null}
+                      <span className="uppercase font-bold text-[10px] text-slate-600 bg-slate-200/70 px-1.5 py-0.2 rounded shrink-0">
+                        {resolvedFiles.length > 1
+                          ? `${resolvedFiles.length} Files`
+                          : docCategory === 'picture'
+                          ? 'Picture'
+                          : docCategory === 'doc'
+                          ? 'Word Doc'
+                          : 'PDF'}
+                      </span>
+                    </div>
+                    {(doc.description || doc.notes) && (
+                      <p
+                        className="text-[11px] text-slate-600 truncate mt-1"
+                        title={`${doc.description ? `Desc: ${doc.description}` : ''} ${doc.notes ? `| Note: ${doc.notes}` : ''}`}
+                      >
+                        {doc.description ? <span className="font-semibold text-slate-700">{doc.description}</span> : null}
+                        {doc.description && doc.notes ? ' — ' : ''}
+                        {doc.notes ? <span className="italic text-slate-500">{doc.notes}</span> : null}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Single Aligned Action Toolbar */}
+                <div className="flex items-center gap-1.5 flex-wrap md:justify-end shrink-0 pt-2 md:pt-0 border-t md:border-t-0 border-slate-200/70">
+                  <button
+                    type="button"
+                    onClick={() => handlePreviewDoc(item.key, doc, item, 0)}
+                    className="h-8 px-3 rounded-lg bg-white hover:bg-blue-50 text-blue-700 border border-slate-200 hover:border-blue-200 text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
+                    title="Preview attached file(s)"
+                  >
+                    <Eye size={13} />
+                    <span>{resolvedFiles.length > 1 ? `View All (${resolvedFiles.length})` : 'View'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (resolvedFiles.length > 1) {
+                        resolvedFiles.forEach((f, idx) => {
+                          const u = resolveSafeDocumentViewUrl(f.fileUrl || f.dataUrl || '');
+                          if (u) {
+                            setTimeout(() => downloadDocument(u, f.name || `${item.key}_${idx + 1}`), idx * 250);
+                          }
+                        });
+                      } else {
+                        const resolvedUrl = resolveSafeDocumentViewUrl(
+                          resolvedFiles[0]?.fileUrl || resolvedFiles[0]?.dataUrl || resolveDocDataUrl(item.key, doc)
+                        );
+                        downloadDocument(resolvedUrl, resolvedFiles[0]?.name || doc?.name || `${item.key}_document`);
+                      }
+                    }}
+                    className="h-8 px-3 rounded-lg bg-white hover:bg-emerald-50 text-emerald-700 border border-slate-200 hover:border-emerald-200 text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
+                    title={resolvedFiles.length > 1 ? 'Download all attached files' : 'Download attached file'}
+                  >
+                    <Download size={13} />
+                    <span>{resolvedFiles.length > 1 ? 'Download All' : 'Download'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openEditDocDialog(item)}
+                    className="h-8 px-3 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
+                    title="Edit description, notes, or files"
+                  >
+                    <Edit2 size={13} className="text-blue-600" />
+                    <span>Edit / Update</span>
+                  </button>
+
+                  <label
+                    htmlFor={`add-more-slot-file-${item.key}`}
+                    className="h-8 px-3 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
+                    title="Add more files to this document"
+                  >
+                    <Plus size={13} />
+                    <span>Add More</span>
+                  </label>
+                  <input
+                    type="file"
+                    multiple
+                    id={`add-more-slot-file-${item.key}`}
+                    accept={
+                      item.allowedFileTypes?.length
+                        ? `${item.allowedFileTypes.map((t: string) => (t.startsWith('.') ? t : `.${t}`)).join(',')},image/*,.jpg,.jpeg,.png,.webp,.jfif,.img,.bmp,.heic,.pdf,.doc,.docx,.docs,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document`
+                        : '.pdf,.doc,.docx,.docs,.jpg,.jpeg,.jfif,.png,.webp,.heic,.img,image/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/octet-stream'
+                    }
+                    onChange={(e) => {
+                      onSelectFiles(item.key, item.title, e.target.files, (item as any).instructorDoc?.fileName, true);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                    disabled={isUploading}
+                  />
+
+                  <label
+                    htmlFor={`replace-doc-${item.key}`}
+                    className="h-8 px-3 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
+                    title="Replace all attached files"
+                  >
+                    <RefreshCw size={12} className={isUploading ? 'animate-spin' : ''} />
+                    <span>{isUploading ? 'Uploading...' : 'Replace All'}</span>
+                  </label>
+                  <input
+                    type="file"
+                    multiple
+                    id={`replace-doc-${item.key}`}
+                    accept=".pdf,.doc,.docx,.docs,.jpg,.jpeg,.jfif,.png,.webp,.heic,image/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/octet-stream"
+                    onChange={(e) => {
+                      onSelectFiles(item.key, item.title, e.target.files, (item as any).instructorDoc?.fileName, false);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                    disabled={isUploading}
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveDoc(item.key)}
+                    className="h-8 w-8 rounded-lg bg-white border border-slate-200 text-slate-400 hover:text-red-600 hover:bg-red-50 hover:border-red-200 inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                    title="Remove document"
+                    aria-label={`Remove ${item.title}`}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Individual File & Image Chooser List (Select & View Every File Directly) */}
+              {resolvedFiles.length > 1 && (
+                <div className="pt-2.5 border-t border-slate-200/80 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {resolvedFiles.map((fItem, fIdx) => {
+                    const fCat = getFileCategory(fItem.name || fItem.fileType || '');
+                    const fUrl = resolveSafeDocumentViewUrl(fItem.fileUrl || fItem.dataUrl || '');
+                    const isImgFile =
+                      fCat === 'picture' ||
+                      fUrl.startsWith('data:image/') ||
+                      /\.(jpg|jpeg|jfif|png|webp|gif|bmp|heic)$/i.test(fItem.name || '');
+
+                    return (
+                      <div
+                        key={fItem.id || fIdx}
+                        className="p-2 sm:px-3 sm:py-2 rounded-xl bg-white border border-slate-200 hover:border-blue-300 flex items-center justify-between gap-2.5 shadow-2xs transition-all"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          {isImgFile && fUrl ? (
+                            <button
+                              type="button"
+                              onClick={() => handlePreviewDoc(item.key, doc, item, fIdx)}
+                              className="w-10 h-10 rounded-lg overflow-hidden border border-slate-200 bg-slate-100 shrink-0 cursor-pointer group relative"
+                              title={`Click to view image: ${fItem.name}`}
+                            >
+                              <img
+                                src={fUrl}
+                                alt={fItem.name}
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                              />
+                            </button>
+                          ) : (
+                            <div
+                              className={`w-9 h-9 rounded-lg flex items-center justify-center text-[11px] font-extrabold shrink-0 border ${
+                                fCat === 'doc'
+                                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                  : 'bg-blue-50 text-blue-700 border-blue-200'
+                              }`}
+                            >
+                              #{fIdx + 1}
+                            </div>
+                          )}
+
+                          <div className="min-w-0 flex-1">
+                            <p
+                              className="text-xs font-bold text-slate-800 truncate"
+                              title={`${fIdx + 1}. ${fItem.name}`}
+                            >
+                              {fIdx + 1}. {fItem.name}
+                            </p>
+                            <div className="flex items-center gap-1.5 text-[10px] text-slate-500 mt-0.5">
+                              <span className="uppercase font-bold text-[9px] px-1.5 py-0.2 rounded bg-slate-100 text-slate-600">
+                                {isImgFile ? 'Image' : fCat === 'doc' ? 'Word' : 'PDF'}
+                              </span>
+                              {fItem.size ? <span>• {formatFileSize(fItem.size)}</span> : null}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handlePreviewDoc(item.key, doc, item, fIdx)}
+                            className="h-7 px-2.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                            title={`View file #${fIdx + 1}: ${fItem.name}`}
+                          >
+                            <Eye size={12} />
+                            <span>View</span>
+                          </button>
+                          {fUrl && (
+                            <button
+                              type="button"
+                              onClick={() => downloadDocument(fUrl, fItem.name || `${item.key}_${fIdx + 1}`)}
+                              className="h-7 w-7 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 inline-flex items-center justify-center transition-colors cursor-pointer"
+                              title={`Download ${fItem.name}`}
+                            >
+                              <Download size={12} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            /* Empty Attachment Slot - "Attach a File" dropzone */
+            <label
+              htmlFor={`attach-file-slot-${item.key}`}
+              className={`w-full py-3 px-4 rounded-xl border border-dashed border-slate-300 hover:border-blue-400 bg-slate-50/60 hover:bg-blue-50/30 transition-all flex items-center justify-between gap-3 cursor-pointer group ${
+                isUploading ? 'opacity-50 cursor-not-allowed' : ''
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-white border border-slate-200 text-slate-500 group-hover:text-blue-600 group-hover:border-blue-200 flex items-center justify-center shrink-0 transition-colors shadow-2xs">
+                  <Paperclip size={14} />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-700 group-hover:text-blue-700 transition-colors">
+                    {isUploading ? 'Uploading attachment...' : 'Attach document file(s) (Click or drag & drop)'}
+                  </p>
+                  <p className="text-[10px] text-slate-400">
+                    Accepted: {item.allowedFileTypes?.length
+                      ? item.allowedFileTypes.map((t: string) => t.replace('.', '').toUpperCase()).join(', ')
+                      : 'PDF, Word (DOC/DOCX), or Pictures'} up to {item.maxFileSize ? Math.round(item.maxFileSize / (1024 * 1024)) : 10}MB • You can select multiple files
+                  </p>
+                </div>
+              </div>
+              <span className="text-xs font-bold text-blue-600 group-hover:text-blue-700 whitespace-nowrap hidden sm:inline-flex items-center gap-1 shrink-0">
+                Browse <Upload size={12} />
+              </span>
+              <input
+                type="file"
+                multiple
+                id={`attach-file-slot-${item.key}`}
+                accept={
+                  item.allowedFileTypes?.length
+                    ? `${item.allowedFileTypes.map((t: string) => (t.startsWith('.') ? t : `.${t}`)).join(',')},image/*,.jpg,.jpeg,.png,.webp,.jfif,.img,.bmp,.heic,.pdf,.doc,.docx,.docs,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document`
+                    : '.pdf,.doc,.docx,.docs,.jpg,.jpeg,.jfif,.png,.webp,.heic,.img,image/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/octet-stream'
+                }
+                onChange={(e) => {
+                  onSelectFiles(item.key, item.title, e.target.files, (item as any).instructorDoc?.fileName, false);
+                  e.target.value = '';
+                }}
+                className="hidden"
+                disabled={isUploading}
+              />
+            </label>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
   return (
     <div className="space-y-6 pb-12 max-w-6xl mx-auto">
       {/* Pre-Enrollment & Pre-Deployment Onboarding Step Banner for Pending Trainees */}
@@ -2002,552 +2560,7 @@ export function Documents() {
           </div>
         ) : (
           <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs divide-y divide-slate-100 overflow-hidden">
-            {paginatedDocRequirements.map((item) => {
-              const doc = getDocItem(item.key);
-              const resolvedFiles = doc ? resolveDocFiles(item.key, doc) : [];
-              const hasFile = Boolean(resolvedFiles.length > 0 || doc?.dataUrl || doc?.name || doc?.fileUrl);
-              const isPassed = doc?.status === 'passed' && hasFile;
-              const isPending = (doc?.status === 'pending' || doc?.status === 'submitted' || !doc?.status) && hasFile && !isPassed;
-              const isUploading = uploadingKey === item.key;
-              const Icon = item.icon || FileText;
-              const docCategory = doc ? getFileCategory(resolvedFiles[0]?.name || doc.name || doc.fileType || '') : 'other';
-              const isDragTarget = dragOverKey === item.key;
-
-              return (
-                <div
-                  key={item.key}
-                  onDragOver={(e) => handleDragOver(e, item.key)}
-                  onDragLeave={handleDragLeave}
-                  onDrop={(e) => handleDrop(e, item)}
-                  className={`p-4 sm:p-5 transition-colors ${
-                    isDragTarget
-                      ? 'bg-blue-50/70 border-2 border-dashed border-blue-400'
-                      : isPassed
-                      ? 'hover:bg-emerald-50/20'
-                      : hasFile
-                      ? 'hover:bg-blue-50/20'
-                      : 'hover:bg-slate-50/60'
-                  }`}
-                >
-                  <div className="flex flex-col gap-3.5">
-                    {/* Top Row: Requirement Information & Status Badge */}
-                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                      {/* Left: Requirement Information */}
-                      <div className="flex items-start gap-3 min-w-0 flex-1">
-                        <div
-                          className={`w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0 shadow-xs bg-gradient-to-br ${
-                            item.color || 'from-blue-600 to-indigo-600'
-                          }`}
-                        >
-                          <Icon size={18} />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider">
-                              DOC #{item.num}
-                            </span>
-                            {item.custom && (
-                              <span className="text-[9px] font-bold bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded border border-purple-200">
-                                Additional • Optional
-                              </span>
-                            )}
-                            <span className="text-[10px] text-slate-400 font-medium">
-                              • {item.allowedFileTypes?.length
-                                  ? item.allowedFileTypes.map((t: string) => t.replace('.', '').toUpperCase()).join(', ')
-                                  : 'PDF, DOCX, Pictures'} (Max {item.maxFileSize ? Math.round(item.maxFileSize / (1024 * 1024)) : 10}MB)
-                            </span>
-                          </div>
-                          <h3 className="text-sm font-bold text-slate-900 leading-snug mt-0.5">{item.title}</h3>
-                          <p className="text-xs text-slate-500 leading-relaxed mt-0.5" title={item.desc}>
-                            {item.desc}
-                          </p>
-
-                          {/* Instructor Template Chip if provided */}
-                          {(item as any).instructorDoc && (
-                            <div className="mt-2 flex flex-col gap-1">
-                              <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-violet-50 border border-violet-200/80 text-violet-900 text-[11px] w-fit max-w-full flex-wrap">
-                                <FileText size={13} className="text-violet-600 shrink-0" />
-                                <span className="font-semibold truncate max-w-[220px]" title={(item as any).instructorDoc.fileName}>
-                                  Template: {(item as any).instructorDoc.fileName}
-                                </span>
-                                {(item as any).instructorDoc.files && (item as any).instructorDoc.files.length > 1 && (
-                                  <span className="px-1.5 py-0.5 rounded bg-violet-200/80 text-violet-900 font-extrabold text-[9px] shrink-0">
-                                    {(item as any).instructorDoc.files.length} Files
-                                  </span>
-                                )}
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const docInfo = (item as any).instructorDoc;
-                                      const instFiles: TraineeDocumentFile[] =
-                                        docInfo.files && docInfo.files.length > 0
-                                          ? docInfo.files.map((f: TraineeDocumentFile) => ({
-                                              ...f,
-                                              dataUrl: resolveSafeDocumentViewUrl(f.fileUrl || f.dataUrl || ''),
-                                              fileUrl: resolveSafeDocumentViewUrl(f.fileUrl || f.dataUrl || ''),
-                                            }))
-                                          : [
-                                              {
-                                                id: 'inst-file-0',
-                                                name: docInfo.fileName || `${item.key}_template.pdf`,
-                                                size: docInfo.fileSize,
-                                                dataUrl: resolveSafeDocumentViewUrl(docInfo.fileUrl || docInfo.dataUrl || ''),
-                                                fileUrl: resolveSafeDocumentViewUrl(docInfo.fileUrl || docInfo.dataUrl || ''),
-                                              },
-                                            ];
-                                      const firstInst = instFiles[0];
-                                      setPreviewDoc({
-                                        key: item.key,
-                                        title: `Instructor Document: ${item.title}`,
-                                        subtitle: firstInst.name,
-                                        fileName: firstInst.name || `${item.key}_template.pdf`,
-                                        dataUrl: firstInst.fileUrl || firstInst.dataUrl || '',
-                                        fileSize: firstInst.size || docInfo.fileSize,
-                                        status: 'passed',
-                                        description: item.desc,
-                                        notes: docInfo.notes,
-                                        files: instFiles,
-                                        activeFileIndex: 0,
-                                      });
-                                    }}
-                                    className="text-violet-700 hover:text-violet-900 font-bold hover:underline cursor-pointer"
-                                  >
-                                    View{(item as any).instructorDoc.files?.length > 1 ? ` (${(item as any).instructorDoc.files.length})` : ''}
-                                  </button>
-                                  <span>•</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const docInfo = (item as any).instructorDoc;
-                                      if (docInfo.files && docInfo.files.length > 1) {
-                                        docInfo.files.forEach((f: TraineeDocumentFile) => {
-                                          const u = resolveSafeDocumentViewUrl(f.fileUrl || f.dataUrl || '');
-                                          if (u) downloadDocument(u, f.name);
-                                        });
-                                      } else {
-                                        const url = resolveSafeDocumentViewUrl(docInfo.fileUrl || docInfo.dataUrl || '');
-                                        downloadDocument(url, docInfo.fileName || `${item.key}_instructor_doc`);
-                                      }
-                                    }}
-                                    className="text-violet-700 hover:text-violet-900 font-bold hover:underline cursor-pointer"
-                                  >
-                                    Download{(item as any).instructorDoc.files?.length > 1 ? ' All' : ''}
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Right: Clean Status Badge & Empty-State Actions */}
-                      <div className="flex items-center gap-2 flex-wrap sm:justify-end shrink-0 self-start">
-                        <span
-                          className={`h-7 text-[11px] font-extrabold px-3 rounded-full border inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                            isPassed
-                              ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                              : isPending
-                              ? 'bg-blue-100 text-blue-800 border-blue-300'
-                              : 'bg-amber-100 text-amber-800 border-amber-300'
-                          }`}
-                        >
-                          {isPassed ? (
-                            <>
-                              <Check size={12} className="stroke-[3]" /> APPROVED BY INSTRUCTOR
-                            </>
-                          ) : isPending ? (
-                            <>
-                              <Clock size={11} className="animate-pulse" /> SUBMITTED TO INSTRUCTOR
-                            </>
-                          ) : (
-                            <>
-                              <AlertTriangle size={11} /> PENDING SUBMISSION
-                            </>
-                          )}
-                        </span>
-
-                        {!hasFile && (
-                          <div className="flex items-center gap-1.5">
-                            {(item.custom || item.traineeAdded) && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => openEditDocDialog(item)}
-                                  className="h-8 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer border border-slate-200 whitespace-nowrap"
-                                  title="Edit document title or description"
-                                >
-                                  <Edit2 size={12} /> Edit
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveDoc(item.key)}
-                                  className="h-8 w-8 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 inline-flex items-center justify-center transition-colors cursor-pointer border border-slate-200"
-                                  title="Delete this document requirement"
-                                >
-                                  <Trash2 size={13} />
-                                </button>
-                              </>
-                            )}
-                            <label
-                              htmlFor={`attach-doc-btn-${item.key}`}
-                              className={`h-8 px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer shadow-xs whitespace-nowrap ${
-                                isUploading
-                                  ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
-                                  : 'bg-blue-600 hover:bg-blue-700 text-white shadow-blue-200'
-                              }`}
-                            >
-                              <Paperclip size={13} className={isUploading ? 'animate-spin' : ''} />
-                              {isUploading ? 'Uploading...' : 'Attach File(s)'}
-                              <input
-                                type="file"
-                                multiple
-                                id={`attach-doc-btn-${item.key}`}
-                                accept=".pdf,.doc,.docx,.docs,.jpg,.jpeg,.jfif,.png,.webp,.heic,image/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/octet-stream"
-                                onChange={(e) => {
-                                  onSelectFiles(item.key, item.title, e.target.files, (item as any).instructorDoc?.fileName, false);
-                                  e.target.value = '';
-                                }}
-                                className="hidden"
-                                disabled={isUploading}
-                              />
-                            </label>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Bottom Full-Width Attachment Slot / Per-File Chooser & Unified Action Toolbar */}
-                    <div className="w-full min-w-0">
-                      {hasFile && doc ? (
-                        <div className="p-3 sm:px-4 sm:py-3.5 rounded-xl bg-slate-50/95 border border-slate-200/90 flex flex-col gap-3 min-w-0 overflow-hidden">
-                          {/* Top Summary & Unified Action Toolbar */}
-                          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 min-w-0">
-                            {/* Attached File Summary */}
-                            <div className="flex items-center gap-3 min-w-0 flex-1">
-                              {resolvedFiles.length === 1 &&
-                              (docCategory === 'picture' ||
-                                resolvedFiles[0]?.fileUrl?.startsWith('data:image/') ||
-                                /\.(jpg|jpeg|png|webp|gif|bmp)$/i.test(resolvedFiles[0]?.name || '')) &&
-                              (resolvedFiles[0]?.fileUrl || resolvedFiles[0]?.dataUrl) ? (
-                                <button
-                                  type="button"
-                                  onClick={() => handlePreviewDoc(item.key, doc, item, 0)}
-                                  className="w-11 h-11 rounded-lg overflow-hidden border border-slate-200 shrink-0 shadow-2xs bg-white cursor-pointer group relative"
-                                  title={`Click to view ${resolvedFiles[0].name}`}
-                                >
-                                  <img
-                                    src={resolvedFiles[0].fileUrl || resolvedFiles[0].dataUrl}
-                                    alt={resolvedFiles[0].name}
-                                    className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                                  />
-                                </button>
-                              ) : (
-                                <div
-                                  className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 shadow-2xs ${
-                                    resolvedFiles.length > 1
-                                      ? 'bg-purple-100 text-purple-700'
-                                      : docCategory === 'picture'
-                                      ? 'bg-emerald-100 text-emerald-700'
-                                      : docCategory === 'doc'
-                                      ? 'bg-indigo-100 text-indigo-700'
-                                      : 'bg-blue-100 text-blue-700'
-                                  }`}
-                                >
-                                  {resolvedFiles.length > 1 ? (
-                                    <Files size={17} />
-                                  ) : docCategory === 'picture' ? (
-                                    <ImageIcon size={16} />
-                                  ) : docCategory === 'doc' ? (
-                                    <FileText size={16} />
-                                  ) : (
-                                    <FileGeneric size={16} />
-                                  )}
-                                </div>
-                              )}
-
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                                  <p
-                                    className="text-xs sm:text-sm font-bold text-slate-800 truncate"
-                                    title={resolvedFiles.length === 1 ? resolvedFiles[0].name : doc.name}
-                                  >
-                                    {resolvedFiles.length > 1
-                                      ? `${resolvedFiles.length} Attached Files & Images`
-                                      : resolvedFiles[0]?.name || doc.name}
-                                  </p>
-                                  {resolvedFiles.length > 1 && (
-                                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700 border border-purple-200 shrink-0">
-                                      Choose a file below to view
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-1.5 text-[11px] text-slate-500 mt-0.5 flex-wrap">
-                                  <span className="shrink-0">
-                                    {doc.uploadedAt ? new Date(doc.uploadedAt).toLocaleDateString() : 'Attached'}
-                                  </span>
-                                  {doc.size ? <span className="shrink-0">• {formatFileSize(doc.size)}</span> : null}
-                                  <span className="uppercase font-bold text-[10px] text-slate-600 bg-slate-200/70 px-1.5 py-0.2 rounded shrink-0">
-                                    {resolvedFiles.length > 1
-                                      ? `${resolvedFiles.length} Files`
-                                      : docCategory === 'picture'
-                                      ? 'Picture'
-                                      : docCategory === 'doc'
-                                      ? 'Word Doc'
-                                      : 'PDF'}
-                                  </span>
-                                </div>
-                                {(doc.description || doc.notes) && (
-                                  <p
-                                    className="text-[11px] text-slate-600 truncate mt-1"
-                                    title={`${doc.description ? `Desc: ${doc.description}` : ''} ${doc.notes ? `| Note: ${doc.notes}` : ''}`}
-                                  >
-                                    {doc.description ? <span className="font-semibold text-slate-700">{doc.description}</span> : null}
-                                    {doc.description && doc.notes ? ' — ' : ''}
-                                    {doc.notes ? <span className="italic text-slate-500">{doc.notes}</span> : null}
-                                  </p>
-                                )}
-                              </div>
-                            </div>
-
-                            {/* Single Aligned Action Toolbar */}
-                            <div className="flex items-center gap-1.5 flex-wrap md:justify-end shrink-0 pt-2 md:pt-0 border-t md:border-t-0 border-slate-200/70">
-                              <button
-                                type="button"
-                                onClick={() => handlePreviewDoc(item.key, doc, item, 0)}
-                                className="h-8 px-3 rounded-lg bg-white hover:bg-blue-50 text-blue-700 border border-slate-200 hover:border-blue-200 text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
-                                title="Preview attached file(s)"
-                              >
-                                <Eye size={13} />
-                                <span>{resolvedFiles.length > 1 ? `View All (${resolvedFiles.length})` : 'View'}</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (resolvedFiles.length > 1) {
-                                    resolvedFiles.forEach((f, idx) => {
-                                      const u = resolveSafeDocumentViewUrl(f.fileUrl || f.dataUrl || '');
-                                      if (u) {
-                                        setTimeout(() => downloadDocument(u, f.name || `${item.key}_${idx + 1}`), idx * 250);
-                                      }
-                                    });
-                                  } else {
-                                    const resolvedUrl = resolveSafeDocumentViewUrl(
-                                      resolvedFiles[0]?.fileUrl || resolvedFiles[0]?.dataUrl || resolveDocDataUrl(item.key, doc)
-                                    );
-                                    downloadDocument(resolvedUrl, resolvedFiles[0]?.name || doc?.name || `${item.key}_document`);
-                                  }
-                                }}
-                                className="h-8 px-3 rounded-lg bg-white hover:bg-emerald-50 text-emerald-700 border border-slate-200 hover:border-emerald-200 text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
-                                title={resolvedFiles.length > 1 ? 'Download all attached files' : 'Download attached file'}
-                              >
-                                <Download size={13} />
-                                <span>{resolvedFiles.length > 1 ? 'Download All' : 'Download'}</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => openEditDocDialog(item)}
-                                className="h-8 px-3 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
-                                title="Edit description, notes, or files"
-                              >
-                                <Edit2 size={13} className="text-blue-600" />
-                                <span>Edit / Update</span>
-                              </button>
-
-                              <label
-                                htmlFor={`add-more-slot-file-${item.key}`}
-                                className="h-8 px-3 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
-                                title="Add more files to this document"
-                              >
-                                <Plus size={13} />
-                                <span>Add More</span>
-                              </label>
-                              <input
-                                type="file"
-                                multiple
-                                id={`add-more-slot-file-${item.key}`}
-                                accept={
-                                  item.allowedFileTypes?.length
-                                    ? `${item.allowedFileTypes.map((t: string) => (t.startsWith('.') ? t : `.${t}`)).join(',')},image/*,.jpg,.jpeg,.png,.webp,.jfif,.img,.bmp,.heic,.pdf,.doc,.docx,.docs,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document`
-                                    : '.pdf,.doc,.docx,.docs,.jpg,.jpeg,.jfif,.png,.webp,.heic,.img,image/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/octet-stream'
-                                }
-                                onChange={(e) => {
-                                  onSelectFiles(item.key, item.title, e.target.files, (item as any).instructorDoc?.fileName, true);
-                                  e.target.value = '';
-                                }}
-                                className="hidden"
-                                disabled={isUploading}
-                              />
-
-                              <label
-                                htmlFor={`replace-doc-${item.key}`}
-                                className="h-8 px-3 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
-                                title="Replace all attached files"
-                              >
-                                <RefreshCw size={12} className={isUploading ? 'animate-spin' : ''} />
-                                <span>{isUploading ? 'Uploading...' : 'Replace All'}</span>
-                              </label>
-                              <input
-                                type="file"
-                                multiple
-                                id={`replace-doc-${item.key}`}
-                                accept=".pdf,.doc,.docx,.docs,.jpg,.jpeg,.jfif,.png,.webp,.heic,image/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/octet-stream"
-                                onChange={(e) => {
-                                  onSelectFiles(item.key, item.title, e.target.files, (item as any).instructorDoc?.fileName, false);
-                                  e.target.value = '';
-                                }}
-                                className="hidden"
-                                disabled={isUploading}
-                              />
-
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveDoc(item.key)}
-                                className="h-8 w-8 rounded-lg bg-white border border-slate-200 text-slate-400 hover:text-red-600 hover:bg-red-50 hover:border-red-200 inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
-                                title="Remove document"
-                                aria-label={`Remove ${item.title}`}
-                              >
-                                <Trash2 size={14} />
-                              </button>
-                            </div>
-                          </div>
-
-                          {/* Individual File & Image Chooser List (Select & View Every File Directly) */}
-                          {resolvedFiles.length > 1 && (
-                            <div className="pt-2.5 border-t border-slate-200/80 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                              {resolvedFiles.map((fItem, fIdx) => {
-                                const fCat = getFileCategory(fItem.name || fItem.fileType || '');
-                                const fUrl = resolveSafeDocumentViewUrl(fItem.fileUrl || fItem.dataUrl || '');
-                                const isImgFile =
-                                  fCat === 'picture' ||
-                                  fUrl.startsWith('data:image/') ||
-                                  /\.(jpg|jpeg|jfif|png|webp|gif|bmp|heic)$/i.test(fItem.name || '');
-
-                                return (
-                                  <div
-                                    key={fItem.id || fIdx}
-                                    className="p-2 sm:px-3 sm:py-2 rounded-xl bg-white border border-slate-200 hover:border-blue-300 flex items-center justify-between gap-2.5 shadow-2xs transition-all"
-                                  >
-                                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                                      {isImgFile && fUrl ? (
-                                        <button
-                                          type="button"
-                                          onClick={() => handlePreviewDoc(item.key, doc, item, fIdx)}
-                                          className="w-10 h-10 rounded-lg overflow-hidden border border-slate-200 bg-slate-100 shrink-0 cursor-pointer group relative"
-                                          title={`Click to view image: ${fItem.name}`}
-                                        >
-                                          <img
-                                            src={fUrl}
-                                            alt={fItem.name}
-                                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                                          />
-                                        </button>
-                                      ) : (
-                                        <div
-                                          className={`w-9 h-9 rounded-lg flex items-center justify-center text-[11px] font-extrabold shrink-0 border ${
-                                            fCat === 'doc'
-                                              ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                                              : 'bg-blue-50 text-blue-700 border-blue-200'
-                                          }`}
-                                        >
-                                          #{fIdx + 1}
-                                        </div>
-                                      )}
-
-                                      <div className="min-w-0 flex-1">
-                                        <p
-                                          className="text-xs font-bold text-slate-800 truncate"
-                                          title={`${fIdx + 1}. ${fItem.name}`}
-                                        >
-                                          {fIdx + 1}. {fItem.name}
-                                        </p>
-                                        <div className="flex items-center gap-1.5 text-[10px] text-slate-500 mt-0.5">
-                                          <span className="uppercase font-bold text-[9px] px-1.5 py-0.2 rounded bg-slate-100 text-slate-600">
-                                            {isImgFile ? 'Image' : fCat === 'doc' ? 'Word' : 'PDF'}
-                                          </span>
-                                          {fItem.size ? <span>• {formatFileSize(fItem.size)}</span> : null}
-                                        </div>
-                                      </div>
-                                    </div>
-
-                                    <div className="flex items-center gap-1 shrink-0">
-                                      <button
-                                        type="button"
-                                        onClick={() => handlePreviewDoc(item.key, doc, item, fIdx)}
-                                        className="h-7 px-2.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
-                                        title={`View file #${fIdx + 1}: ${fItem.name}`}
-                                      >
-                                        <Eye size={12} />
-                                        <span>View</span>
-                                      </button>
-                                      {fUrl && (
-                                        <button
-                                          type="button"
-                                          onClick={() => downloadDocument(fUrl, fItem.name || `${item.key}_${fIdx + 1}`)}
-                                          className="h-7 w-7 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 inline-flex items-center justify-center transition-colors cursor-pointer"
-                                          title={`Download ${fItem.name}`}
-                                        >
-                                          <Download size={12} />
-                                        </button>
-                                      )}
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        /* Empty Attachment Slot - "Attach a File" dropzone */
-                        <label
-                          htmlFor={`attach-file-slot-${item.key}`}
-                          className={`w-full py-3 px-4 rounded-xl border border-dashed border-slate-300 hover:border-blue-400 bg-slate-50/60 hover:bg-blue-50/30 transition-all flex items-center justify-between gap-3 cursor-pointer group ${
-                            isUploading ? 'opacity-50 cursor-not-allowed' : ''
-                          }`}
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <div className="w-8 h-8 rounded-lg bg-white border border-slate-200 text-slate-500 group-hover:text-blue-600 group-hover:border-blue-200 flex items-center justify-center shrink-0 transition-colors shadow-2xs">
-                              <Paperclip size={14} />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-xs font-semibold text-slate-700 group-hover:text-blue-700 transition-colors">
-                                {isUploading ? 'Uploading attachment...' : 'Attach document file(s) (Click or drag & drop)'}
-                              </p>
-                              <p className="text-[10px] text-slate-400">
-                                Accepted: {item.allowedFileTypes?.length
-                                  ? item.allowedFileTypes.map((t: string) => t.replace('.', '').toUpperCase()).join(', ')
-                                  : 'PDF, Word (DOC/DOCX), or Pictures'} up to {item.maxFileSize ? Math.round(item.maxFileSize / (1024 * 1024)) : 10}MB • You can select multiple files
-                              </p>
-                            </div>
-                          </div>
-                          <span className="text-xs font-bold text-blue-600 group-hover:text-blue-700 whitespace-nowrap hidden sm:inline-flex items-center gap-1 shrink-0">
-                            Browse <Upload size={12} />
-                          </span>
-                          <input
-                            type="file"
-                            multiple
-                            id={`attach-file-slot-${item.key}`}
-                            accept={
-                              item.allowedFileTypes?.length
-                                ? `${item.allowedFileTypes.map((t: string) => (t.startsWith('.') ? t : `.${t}`)).join(',')},image/*,.jpg,.jpeg,.png,.webp,.jfif,.img,.bmp,.heic,.pdf,.doc,.docx,.docs,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document`
-                                : '.pdf,.doc,.docx,.docs,.jpg,.jpeg,.jfif,.png,.webp,.heic,.img,image/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/octet-stream'
-                            }
-                            onChange={(e) => {
-                              onSelectFiles(item.key, item.title, e.target.files, (item as any).instructorDoc?.fileName, false);
-                              e.target.value = '';
-                            }}
-                            className="hidden"
-                            disabled={isUploading}
-                          />
-                        </label>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+            {paginatedDocRequirements.map((item) => renderDocumentRow(item))}
 
             {totalDocPages > 1 && (
               <div className="px-4 py-3 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500 no-print">
@@ -2608,6 +2621,31 @@ export function Documents() {
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {/* Additional Documents (Optional - Excluded from 10 Pre-Requirements) */}
+        {filteredAdditionalDocRequirements.length > 0 && (
+          <div className="mt-6 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-1">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  Additional Documents
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700 border border-purple-200">
+                    Optional • Not in 10 Pre-Requirements
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Extra uploaded or departmental documents. These do not affect your 10 required pre-requirements or enrollment eligibility.
+                </p>
+              </div>
+              <span className="text-xs font-semibold text-slate-500 shrink-0">
+                {filteredAdditionalDocRequirements.length} additional {filteredAdditionalDocRequirements.length === 1 ? "document" : "documents"}
+              </span>
+            </div>
+            <div className="bg-white rounded-2xl border border-purple-200/80 shadow-2xs divide-y divide-slate-100 overflow-hidden">
+              {filteredAdditionalDocRequirements.map((item) => renderDocumentRow(item))}
+            </div>
           </div>
         )}
       </div>
