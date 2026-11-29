@@ -221,8 +221,21 @@ export function AdminEmployees() {
   const getCustomRequirementsForEmp = (emp: Employee | null | undefined): RequiredDocument[] => {
     if (!emp) return [];
     const empId = emp.id || emp.employeeId;
-    const specific = getEmployeeRequiredDocuments(empId).filter((r) => !r.targetRequirementKey);
-    const globalCustom = (requiredDocuments || []).filter((r) => !r.targetRequirementKey);
+    const isStandardRequirement = (r: RequiredDocument) => {
+      const normalizedTitle = String(r.title || '').toLowerCase().trim();
+      return (
+        Boolean(r.targetRequirementKey) ||
+        REQUIRED_TRAINEE_DOCUMENTS.some(
+          (std) =>
+            std.key === r.id ||
+            std.id === r.id ||
+            r.id === `req-${std.key}-${empId}` ||
+            (normalizedTitle && std.title.toLowerCase().trim() === normalizedTitle)
+        )
+      );
+    };
+    const specific = getEmployeeRequiredDocuments(empId).filter((r) => !isStandardRequirement(r));
+    const globalCustom = (requiredDocuments || []).filter((r) => !isStandardRequirement(r));
 
     const map = new Map<string, RequiredDocument>();
     for (const r of specific) {
@@ -253,8 +266,13 @@ export function AdminEmployees() {
     for (const [docKey, docVal] of Object.entries(submitted)) {
       if (!docVal || typeof docVal !== 'object') continue;
       if (standardAndAliasKeys.has(docKey as any) || map.has(docKey)) continue;
+      const submittedTitle = String(docVal.title || '').toLowerCase().trim();
+      const matchesStandardTitle =
+        Boolean(submittedTitle) &&
+        REQUIRED_TRAINEE_DOCUMENTS.some((std) => std.title.toLowerCase().trim() === submittedTitle);
+      if (matchesStandardTitle) continue;
       const alreadyMatchedByTitle = Array.from(map.values()).some(
-        (m) => m.title && docVal.title && m.title.toLowerCase().trim() === String(docVal.title).toLowerCase().trim()
+        (m) => m.title && docVal.title && m.title.toLowerCase().trim() === submittedTitle
       );
       if (alreadyMatchedByTitle) continue;
       if (docVal.fileUrl || docVal.dataUrl || docVal.name || (Array.isArray(docVal.files) && docVal.files.length > 0)) {
@@ -834,28 +852,20 @@ export function AdminEmployees() {
 
     allTrainees.forEach((t) => {
       const docs = t.submittedDocuments || {};
-      const customReqs = getCustomRequirementsForEmp(t);
-      const stdUploaded = REQUIRED_TRAINEE_DOC_KEYS.filter((k) => {
+      const uploadedCount = REQUIRED_TRAINEE_DOC_KEYS.filter((k) => {
         const item = getTraineeDocItem(docs, k);
         return Boolean(item?.dataUrl || item?.fileUrl || item?.name);
       }).length;
-      const customUploaded = customReqs.filter((cr) => resolveCustomTraineeDoc(t, cr).hasFile).length;
-      const uploadedCount = stdUploaded + customUploaded;
 
       const passedCount = REQUIRED_TRAINEE_DOC_KEYS.filter((k) => {
         const item = getTraineeDocItem(docs, k);
         return item?.status === 'passed';
       }).length;
-      const hasStdPending = REQUIRED_TRAINEE_DOC_KEYS.some((k) => {
+      const hasPending = REQUIRED_TRAINEE_DOC_KEYS.some((k) => {
         const item = getTraineeDocItem(docs, k);
         const hasF = Boolean(item?.dataUrl || item?.fileUrl || item?.name);
         return (item?.status === 'pending' || item?.status === 'submitted' || !item?.status) && hasF && item?.status !== 'passed';
       });
-      const hasCustomPending = customReqs.some((cr) => {
-        const res = resolveCustomTraineeDoc(t, cr);
-        return res.hasFile && !res.isPassed;
-      });
-      const hasPending = hasStdPending || hasCustomPending;
 
       totalFilesUploaded += uploadedCount;
 
@@ -1196,23 +1206,15 @@ export function AdminEmployees() {
 
   const getTraineeEnrollmentDocGate = (emp: Employee) => {
     const docs = emp.submittedDocuments || {};
-    const customReqs = getCustomRequirementsForEmp(emp);
-    const totalRequired = REQUIRED_TRAINEE_DOC_KEYS.length + customReqs.length;
-    const stdUploaded = REQUIRED_TRAINEE_DOC_KEYS.filter((k) =>
+    const totalRequired = REQUIRED_TRAINEE_DOC_KEYS.length;
+    const uploadedCount = REQUIRED_TRAINEE_DOC_KEYS.filter((k) =>
       hasRealUploadedDocFile(getTraineeDocItem(docs, k))
     ).length;
-    const customUploaded = customReqs.filter((cr) => resolveCustomTraineeDoc(emp, cr).hasFile).length;
-    const uploadedCount = stdUploaded + customUploaded;
 
-    const stdPassed = REQUIRED_TRAINEE_DOC_KEYS.filter((k) => {
+    const passedCount = REQUIRED_TRAINEE_DOC_KEYS.filter((k) => {
       const d = getTraineeDocItem(docs, k);
       return hasRealUploadedDocFile(d) && d?.status === 'passed';
     }).length;
-    const customPassed = customReqs.filter((cr) => {
-      const r = resolveCustomTraineeDoc(emp, cr);
-      return r.hasFile && r.isPassed;
-    }).length;
-    const passedCount = stdPassed + customPassed;
     const missingCount = Math.max(0, totalRequired - uploadedCount);
     const allUploaded = missingCount === 0;
     const isDocsVerified =
@@ -3174,27 +3176,19 @@ export function AdminEmployees() {
                       <tbody className="divide-y divide-gray-100 text-xs">
                         {paginatedDocTrainees.map((trainee) => {
                           const docs = trainee.submittedDocuments || {};
-                          const customReqsForRow = getCustomRequirementsForEmp(trainee);
-                          const stdUploaded = REQUIRED_TRAINEE_DOC_KEYS.filter((k) => {
+                          const uploadedCount = REQUIRED_TRAINEE_DOC_KEYS.filter((k) => {
                             const item = getTraineeDocItem(docs, k);
                             return Boolean(item?.dataUrl || item?.fileUrl || item?.name);
                           }).length;
-                          const customUploaded = customReqsForRow.filter((cr) => resolveCustomTraineeDoc(trainee, cr).hasFile).length;
-                          const uploadedCount = stdUploaded + customUploaded;
                           const passedCount = REQUIRED_TRAINEE_DOC_KEYS.filter((k) => {
                             const item = getTraineeDocItem(docs, k);
                             return item?.status === 'passed';
                           }).length;
-                          const hasPending =
-                            REQUIRED_TRAINEE_DOC_KEYS.some((k) => {
-                              const item = getTraineeDocItem(docs, k);
-                              const hasF = Boolean(item?.dataUrl || item?.fileUrl || item?.name);
-                              return (item?.status === 'pending' || item?.status === 'submitted' || !item?.status) && hasF && item?.status !== 'passed';
-                            }) ||
-                            customReqsForRow.some((cr) => {
-                              const r = resolveCustomTraineeDoc(trainee, cr);
-                              return r.hasFile && !r.isPassed;
-                            });
+                          const hasPending = REQUIRED_TRAINEE_DOC_KEYS.some((k) => {
+                            const item = getTraineeDocItem(docs, k);
+                            const hasF = Boolean(item?.dataUrl || item?.fileUrl || item?.name);
+                            return (item?.status === 'pending' || item?.status === 'submitted' || !item?.status) && hasF && item?.status !== 'passed';
+                          });
                           const isCompliant = passedCount === REQUIRED_TRAINEE_DOC_KEYS.length || (trainee.documentsPassed === true && trainee.documentsStatus === 'passed');
                           const photoUrl = getPhotoUrl(trainee.photo);
 
@@ -4961,16 +4955,15 @@ export function AdminEmployees() {
                             <div className="rounded-2xl border border-violet-100 bg-violet-50/70 p-4 space-y-3">
                               <div className="flex items-center justify-between">
                                 {(() => {
-                                  const customReqs = getCustomRequirementsForEmp(selectedEmp);
-                                  const totalReqsCount = REQUIRED_TRAINEE_DOCUMENTS.length + customReqs.length;
+                                  const totalReqsCount = REQUIRED_TRAINEE_DOCUMENTS.length;
                                   const missingCount = REQUIRED_TRAINEE_DOC_KEYS.filter((k) => {
                                     const d = getTraineeDocItem(selectedEmp.submittedDocuments, k);
                                     return !d?.dataUrl && !d?.name;
-                                  }).length + customReqs.filter((cr) => !resolveCustomTraineeDoc(selectedEmp, cr).hasFile).length;
+                                  }).length;
                                   const passedCount = REQUIRED_TRAINEE_DOC_KEYS.filter((k) => {
                                     const d = getTraineeDocItem(selectedEmp.submittedDocuments, k);
                                     return d?.status === 'passed';
-                                  }).length + customReqs.filter((cr) => resolveCustomTraineeDoc(selectedEmp, cr).isPassed).length;
+                                  }).length;
                                   const isCompliant = missingCount === 0 && passedCount === totalReqsCount && selectedEmp.documentsPassed === true && selectedEmp.documentsStatus === 'passed';
 
                                   return (
@@ -5273,9 +5266,9 @@ export function AdminEmployees() {
                                     <div className="flex items-center justify-between">
                                       <p className="text-xs font-bold text-violet-900 flex items-center gap-1.5">
                                         <Sparkles size={14} className="text-violet-600" />
-                                        Additional Department Requirements ({customReqs.length})
+                                        Additional Documents ({customReqs.length})
                                       </p>
-                                      <span className="text-[10px] text-violet-600 font-semibold">Instructor Specific</span>
+                                      <span className="text-[10px] text-violet-600 font-semibold">Optional • Not in Pre-Requirements</span>
                                     </div>
                                     {customReqs.map((cReq, cIdx) => {
                                       const docNum = REQUIRED_TRAINEE_DOCUMENTS.length + cIdx + 1;
@@ -5437,10 +5430,8 @@ export function AdminEmployees() {
                                                   },
                                                 };
                                                 const docKeys = REQUIRED_TRAINEE_DOC_KEYS;
-                                                const stdPassed = docKeys.every((k) => updatedDocs[k]?.status === 'passed');
-                                                const customPassed = customReqs.every((cr) => (cr.id === cReq.id ? newDocStatus === 'passed' : updatedDocs[cr.id]?.status === 'passed'));
-                                                const allPassed = stdPassed && customPassed;
-                                                const anyPassed = docKeys.some((k) => updatedDocs[k]?.status === 'passed') || customReqs.some((cr) => (cr.id === cReq.id ? newDocStatus === 'passed' : updatedDocs[cr.id]?.status === 'passed'));
+                                                const allPassed = docKeys.every((k) => updatedDocs[k]?.status === 'passed');
+                                                const anyPassed = docKeys.some((k) => updatedDocs[k]?.status === 'passed');
                                                 const finalDocStatus = allPassed ? 'passed' : anyPassed ? 'partial' : 'pending';
 
                                                 await updateEmployee(selectedEmp.id, {
@@ -6100,22 +6091,16 @@ export function AdminEmployees() {
                     {(() => {
                       const docKeys = REQUIRED_TRAINEE_DOC_KEYS;
                       const customReqs = getCustomRequirementsForEmp(selectedEmp);
-                      const totalReqsCount = REQUIRED_TRAINEE_DOCUMENTS.length + customReqs.length;
+                      const totalReqsCount = REQUIRED_TRAINEE_DOCUMENTS.length;
                       const uploadedStdKeys = docKeys.filter((k) =>
                         hasRealUploadedDocFile(getTraineeDocItem(selectedEmp.submittedDocuments, k))
                       );
-                      const uploadedCustomReqs = customReqs.filter((cr) => resolveCustomTraineeDoc(selectedEmp, cr).hasFile);
-                      const uploadedTotal = uploadedStdKeys.length + uploadedCustomReqs.length;
+                      const uploadedTotal = uploadedStdKeys.length;
                       const missingCount = Math.max(0, totalReqsCount - uploadedTotal);
-                      const passedCount =
-                        docKeys.filter((k) => {
-                          const d = getTraineeDocItem(selectedEmp.submittedDocuments, k);
-                          return hasRealUploadedDocFile(d) && d?.status === 'passed';
-                        }).length +
-                        customReqs.filter((cr) => {
-                          const r = resolveCustomTraineeDoc(selectedEmp, cr);
-                          return r.hasFile && r.isPassed;
-                        }).length;
+                      const passedCount = docKeys.filter((k) => {
+                        const d = getTraineeDocItem(selectedEmp.submittedDocuments, k);
+                        return hasRealUploadedDocFile(d) && d?.status === 'passed';
+                      }).length;
                       const isFullyPassed =
                         missingCount === 0 &&
                         (passedCount === totalReqsCount ||
@@ -6518,16 +6503,10 @@ export function AdminEmployees() {
                                     },
                                   };
                                   const docKeys = REQUIRED_TRAINEE_DOC_KEYS;
-                                  const customReqs = getCustomRequirementsForEmp(selectedEmp);
-                                  const allStdPassed = docKeys.every((k) => {
+                                  const allPassed = docKeys.every((k) => {
                                     const d = getTraineeDocItem(updatedDocs, k);
                                     return hasRealUploadedDocFile(d) && d?.status === 'passed';
                                   });
-                                  const allCustomPassed = customReqs.every((cr) => {
-                                    const r = resolveCustomTraineeDoc({ ...selectedEmp, submittedDocuments: updatedDocs }, cr);
-                                    return r.hasFile && r.isPassed;
-                                  });
-                                  const allPassed = allStdPassed && allCustomPassed;
                                   const anyPassed = docKeys.some((k) => getTraineeDocItem(updatedDocs, k)?.status === 'passed');
                                   const finalDocStatus = allPassed ? 'passed' : anyPassed ? 'partial' : 'pending';
 

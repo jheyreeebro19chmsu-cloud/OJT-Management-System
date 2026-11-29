@@ -135,7 +135,6 @@ export function Announcements() {
     getAnnouncementComments,
     addAnnouncementComment,
     deleteAnnouncementComment,
-    addRequiredDocument,
     settings,
     refreshData,
   } = useApp();
@@ -588,23 +587,6 @@ export function Announcements() {
         createdByRole: authorRole,
         academicYear: settings?.activeAcademicYear,
       });
-
-      if (resolvedFiles.length > 0) {
-        const primaryFile = resolvedFiles[0];
-        addRequiredDocument('', {
-          title: postSnapshot.title.trim(),
-          description: postSnapshot.content.trim(),
-          submittedBy: authorName,
-          submittedByRole: isInstructor ? 'admin' : 'host',
-          fileName: primaryFile.name,
-          fileType: primaryFile.fileType,
-          fileSize: primaryFile.size,
-          dataUrl: primaryFile.dataUrl,
-          fileUrl: primaryFile.fileUrl || primaryFile.dataUrl,
-          files: resolvedFiles,
-          notes: `Synced from ${isHte ? 'HTE' : 'Instructor'} Announcement (${resolvedFiles.length} file${resolvedFiles.length > 1 ? 's' : ''})`,
-        });
-      }
     };
 
     void finalizePost();

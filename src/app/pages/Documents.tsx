@@ -343,8 +343,25 @@ export function Documents() {
     // 3. Also include any extra custom documents present in submittedDocs that are not in list
     for (const [key, docItem] of Object.entries(submittedDocs)) {
       if (!docItem || typeof docItem !== 'object') continue;
-      const isCovered = list.some((d) => d.key === key || d.id === key);
-      const isAlias = ['parent_consent', 'memorandum', 'clearance', 'endorsement_letter', 'application_letter', 'training_plan', 'agreement'].includes(key);
+      const itemTitle = String((docItem as any).title || '').toLowerCase().trim();
+      const isCovered = list.some(
+        (d) =>
+          d.key === key ||
+          d.id === key ||
+          (itemTitle && d.title.toLowerCase().trim() === itemTitle)
+      );
+      const isAlias = [
+        'parent_consent',
+        'memorandum',
+        'clearance',
+        'endorsement_letter',
+        'endorsementLetter',
+        'applicationForm',
+        'application_letter',
+        'applicationLetter',
+        'training_plan',
+        'agreement',
+      ].includes(key);
       if (!isCovered && !isAlias) {
         list.push({
           key: key as any,
@@ -365,12 +382,17 @@ export function Documents() {
     return list;
   }, [customRequiredDocs, employee?.id, submittedDocs]);
 
-  const totalRequired = allDocRequirements.length;
-  const uploadedCount = allDocRequirements.filter((k) => {
+  const standardDocRequirements = useMemo(
+    () => allDocRequirements.filter((item) => !item.custom && !item.traineeAdded),
+    [allDocRequirements]
+  );
+
+  const totalRequired = standardDocRequirements.length;
+  const uploadedCount = standardDocRequirements.filter((k) => {
     const doc = getDocItem(k.key);
     return Boolean(doc?.dataUrl || doc?.name || doc?.fileUrl);
   }).length;
-  const passedCount = allDocRequirements.filter((k) => {
+  const passedCount = standardDocRequirements.filter((k) => {
     const doc = getDocItem(k.key);
     return doc?.status === 'passed' && Boolean(doc?.dataUrl || doc?.name || doc?.fileUrl);
   }).length;
@@ -386,11 +408,11 @@ export function Documents() {
       uploadedCount < totalRequired);
   const isSubmittedAwaitingReview = uploadedCount === totalRequired && !isAllPassed;
   const missingDocs = useMemo(() => {
-    return allDocRequirements.filter((item) => {
+    return standardDocRequirements.filter((item) => {
       const doc = getDocItem(item.key);
       return !doc?.dataUrl && !doc?.name && !doc?.fileUrl;
     });
-  }, [allDocRequirements, submittedDocs]);
+  }, [standardDocRequirements, submittedDocs]);
   const missingCount = missingDocs.length;
   const progressPercent = totalRequired > 0 ? Math.round((uploadedCount / totalRequired) * 100) : 100;
 
@@ -903,13 +925,13 @@ export function Documents() {
           [docKey]: docItem,
         };
 
-        const newUploadedCount = allDocRequirements.filter((k) => {
+        const newUploadedCount = standardDocRequirements.filter((k) => {
           const item = k.key === docKey ? docItem : updatedDocs[k.key];
           return Boolean(item?.dataUrl || item?.name || item?.fileUrl);
         }).length;
         const allDocsPassed =
           newUploadedCount === totalRequired &&
-          allDocRequirements.every((k) => (k.key === docKey ? docItem : updatedDocs[k.key])?.status === 'passed');
+          standardDocRequirements.every((k) => (k.key === docKey ? docItem : updatedDocs[k.key])?.status === 'passed');
         const finalDocStatus = allDocsPassed ? 'passed' : 'submitted';
 
         try {
@@ -1154,7 +1176,7 @@ export function Documents() {
       }
     } catch {}
 
-    const remainingCount = allDocRequirements.filter((req) => {
+    const remainingCount = standardDocRequirements.filter((req) => {
       if (req.key === docKey) return false;
       const doc =
         updatedDocs[req.key as keyof TraineeDocuments] ||
@@ -1163,14 +1185,25 @@ export function Documents() {
         (req.key === 'medical' ? (updatedDocs as any).clearance : undefined);
       return Boolean(doc?.dataUrl || doc?.name || doc?.fileUrl);
     }).length;
+    const isStandardDoc = standardDocRequirements.some((req) => req.key === docKey);
+    const remainingPassedCount = standardDocRequirements.filter((req) => {
+      if (req.key === docKey) return false;
+      const doc =
+        updatedDocs[req.key as keyof TraineeDocuments] ||
+        (req.key === 'consent' ? (updatedDocs as any).parent_consent : undefined) ||
+        (req.key === 'moa' ? (updatedDocs as any).endorsement : undefined) ||
+        (req.key === 'medical' ? (updatedDocs as any).clearance : undefined);
+      return doc?.status === 'passed' && Boolean(doc?.dataUrl || doc?.name || doc?.fileUrl);
+    }).length;
+    const allStandardPassed = remainingCount === totalRequired && remainingPassedCount === totalRequired;
 
     const targetEmpId = employee?.id || employee?.employeeId || currentUser?.employeeId || currentUser?.id || '';
-    const removalStatus = remainingCount > 0 ? 'partial' : 'pending';
+    const removalStatus = allStandardPassed ? 'passed' : remainingCount > 0 ? 'partial' : 'pending';
     if (employee) {
       updateEmployee(employee.id, {
         submittedDocuments: updatedDocs,
-        documentsPassed: false,
-        documentsStatus: removalStatus,
+        documentsPassed: isStandardDoc ? false : allStandardPassed,
+        documentsStatus: isStandardDoc ? (remainingCount > 0 ? 'partial' : 'pending') : removalStatus,
       });
     }
     if (targetEmpId) {
@@ -1450,13 +1483,13 @@ export function Documents() {
         [docKey]: updatedDocItem,
       };
 
-      const newUploadedCount = allDocRequirements.filter((k) => {
+      const newUploadedCount = standardDocRequirements.filter((k) => {
         const item = k.key === docKey ? updatedDocItem : updatedDocs[k.key];
         return Boolean(item?.dataUrl || item?.name || item?.fileUrl);
       }).length;
       const allDocsPassed =
         newUploadedCount === totalRequired &&
-        allDocRequirements.every((k) => (k.key === docKey ? updatedDocItem : updatedDocs[k.key])?.status === 'passed');
+        standardDocRequirements.every((k) => (k.key === docKey ? updatedDocItem : updatedDocs[k.key])?.status === 'passed');
       const finalDocStatus = allDocsPassed ? 'passed' : 'submitted';
 
       try {
@@ -2015,7 +2048,7 @@ export function Documents() {
                             </span>
                             {item.custom && (
                               <span className="text-[9px] font-bold bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded border border-purple-200">
-                                Custom
+                                Additional • Optional
                               </span>
                             )}
                             <span className="text-[10px] text-slate-400 font-medium">

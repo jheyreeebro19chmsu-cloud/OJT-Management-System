@@ -163,7 +163,6 @@ export function AdminAnnouncements() {
     getAnnouncementComments,
     addAnnouncementComment,
     deleteAnnouncementComment,
-    addRequiredDocument,
     settings,
     refreshData,
   } = useApp();
@@ -376,22 +375,6 @@ export function AdminAnnouncements() {
         updateAnnouncement(editIdSnapshot, finalData);
       } else {
         addAnnouncement(finalData);
-        if (resolvedFiles.length > 0) {
-          const primaryFile = resolvedFiles[0];
-          addRequiredDocument('', {
-            title: formSnapshot.title.trim(),
-            description: formSnapshot.content.trim(),
-            submittedBy: currentUser?.name || 'OJT Instructor',
-            submittedByRole: 'admin',
-            fileName: primaryFile.name,
-            fileType: primaryFile.fileType,
-            fileSize: primaryFile.size,
-            dataUrl: primaryFile.dataUrl,
-            fileUrl: primaryFile.fileUrl || primaryFile.dataUrl,
-            files: resolvedFiles,
-            notes: `Synced from Instructor Announcement (${resolvedFiles.length} file${resolvedFiles.length > 1 ? 's' : ''})`,
-          });
-        }
       }
 
       // Optional background sync with Django backend

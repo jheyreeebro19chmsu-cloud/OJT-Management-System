@@ -1529,9 +1529,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     saveToStorage(STORAGE_KEYS.ANNOUNCEMENT_COMMENTS, merged);
     return merged;
   });
-  const [requiredDocuments, setRequiredDocuments] = useState<RequiredDocument[]>(() =>
-    loadFromStorage<RequiredDocument[]>(STORAGE_KEYS.REQUIRED_DOCUMENTS, [])
-  );
+  const [requiredDocuments, setRequiredDocuments] = useState<RequiredDocument[]>(() => {
+    const stored = loadFromStorage<RequiredDocument[]>(STORAGE_KEYS.REQUIRED_DOCUMENTS, []);
+    const cleaned = stored.filter(
+      (d) => !/^\s*synced from (?:instructor|hte) announcement\b/i.test(String(d?.notes || ''))
+    );
+    if (cleaned.length !== stored.length) {
+      saveToStorage(STORAGE_KEYS.REQUIRED_DOCUMENTS, cleaned);
+    }
+    return cleaned;
+  });
   const [requiredDocumentSubmissions, setRequiredDocumentSubmissions] = useState<RequiredDocumentSubmission[]>(() =>
     loadFromStorage<RequiredDocumentSubmission[]>(STORAGE_KEYS.REQUIRED_DOCUMENT_SUBMISSIONS, [])
   );
@@ -1888,14 +1895,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
             (shouldFetchFullDashboardData
               ? supabaseService.fetchRequiredDocumentsFromStorage().then((reqDocs) => {
                   if (isMounted && reqDocs && reqDocs.length > 0) {
+                    const isAnnDoc = (d: RequiredDocument) =>
+                      /^\s*synced from (?:instructor|hte) announcement\b/i.test(String(d?.notes || ''));
+                    const cleanedRemote = reqDocs.filter((d) => !isAnnDoc(d));
                     setRequiredDocuments((prev) => {
-                      const merged = [...reqDocs];
+                      const merged = [...cleanedRemote];
                       for (const p of prev) {
+                        if (isAnnDoc(p)) continue;
                         if (!merged.some((m) => m.id === p.id || m.title.toLowerCase().trim() === p.title.toLowerCase().trim())) {
                           merged.push(p);
                         }
                       }
                       saveToStorage(STORAGE_KEYS.REQUIRED_DOCUMENTS, merged);
+                      if (cleanedRemote.length !== reqDocs.length) {
+                        supabaseService.saveRequiredDocumentsToStorage(merged).catch(() => {});
+                      }
                       return merged;
                     });
                   }
@@ -2104,9 +2118,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           window.dispatchEvent(new CustomEvent('ojt_employee_documents_updated', { detail: payload }));
         } catch {}
       } else if (type === 'requirement_updated' && Array.isArray(payload.docs)) {
+        const isAnnDoc = (d: RequiredDocument) =>
+          /^\s*synced from (?:instructor|hte) announcement\b/i.test(String(d?.notes || ''));
         setRequiredDocuments((prev) => {
-          const merged = [...payload.docs];
+          const merged = payload.docs.filter((d: RequiredDocument) => !isAnnDoc(d));
           for (const p of prev) {
+            if (isAnnDoc(p)) continue;
             if (!merged.some((m) => m.id === p.id || m.title.toLowerCase().trim() === p.title.toLowerCase().trim())) {
               merged.push(p);
             }
@@ -2438,9 +2455,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           });
         }
         if (Array.isArray(stores.requirements) && stores.requirements.length > 0) {
+          const isAnnDoc = (d: RequiredDocument) =>
+            /^\s*synced from (?:instructor|hte) announcement\b/i.test(String(d?.notes || ''));
           setRequiredDocuments((prev) => {
-            const merged = [...stores.requirements];
+            const merged = stores.requirements.filter((d: RequiredDocument) => !isAnnDoc(d));
             for (const p of prev) {
+              if (isAnnDoc(p)) continue;
               if (!merged.some((m) => m.id === p.id || m.title.toLowerCase().trim() === p.title.toLowerCase().trim())) {
                 merged.push(p);
               }
@@ -6329,6 +6349,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const emp = employees.find((e) => e.id === employeeId || e.employeeId === employeeId);
 
     const assignedDocs = requiredDocuments.filter((doc) => {
+      if (/^\s*synced from (?:instructor|hte) announcement\b/i.test(String(doc?.notes || ''))) {
+        return false;
+      }
       // Recipient matching: 'all', matching employeeId, or matching target course
       const matchesTarget =
         !doc.employeeId ||
