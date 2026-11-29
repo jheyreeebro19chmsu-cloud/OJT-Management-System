@@ -106,12 +106,16 @@ interface AttachmentDraft {
 
 export function HTEAnnouncements() {
   const {
+    employees,
     announcements,
     currentUser,
     getCurrentEmployee,
     addAnnouncement,
     updateAnnouncement,
     deleteAnnouncement,
+    announcementSubmissions,
+    getAnnouncementSubmission,
+    deleteAnnouncementSubmission,
     getAnnouncementComments,
     addAnnouncementComment,
     deleteAnnouncementComment,
@@ -902,6 +906,73 @@ export function HTEAnnouncements() {
                   </button>
                 </div>
               </div>
+
+              {/* Trainee Uploaded Files & Responses */}
+              {(() => {
+                const annSubsMap = new Map<string, (typeof announcementSubmissions)[number]>();
+                announcementSubmissions
+                  .filter((s) => s.announcementId === ann.id)
+                  .forEach((s) => annSubsMap.set(s.employeeId, s));
+                employees.forEach((emp) => {
+                  const s = getAnnouncementSubmission(ann.id, emp.id);
+                  if (s) annSubsMap.set(emp.id, s);
+                });
+                const annSubs = Array.from(annSubsMap.values());
+                if (annSubs.length === 0) return null;
+                return (
+                  <div className="mt-4 pt-3 border-t border-slate-100 space-y-2 no-print">
+                    <p className="text-xs font-bold text-blue-800 flex items-center gap-1.5">
+                      <FileText size={13} className="text-blue-600" />
+                      <span>Trainee Uploads &amp; Responses ({annSubs.length})</span>
+                    </p>
+                    <div className="space-y-2 max-h-60 overflow-y-auto">
+                      {annSubs.map((sub) => {
+                        const emp = employees.find((e) => e.id === sub.employeeId || e.employeeId === sub.employeeId);
+                        return (
+                          <div key={`${sub.announcementId}-${sub.employeeId}`} className="bg-blue-50/40 border border-blue-200/80 rounded-xl p-3 space-y-2 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-slate-900">
+                                👤 {emp?.name || sub.employeeId}
+                                {emp?.employeeId ? <span className="text-[10px] font-normal text-slate-500 ml-1">({emp.employeeId})</span> : null}
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[10px] text-slate-400">
+                                  {new Date(sub.submittedAt).toLocaleString()}
+                                </span>
+                                <button
+                                  type="button"
+                                  title="Delete trainee upload across all accounts"
+                                  onClick={async () => {
+                                    if (window.confirm('Delete this trainee upload/submission across all accounts?')) {
+                                      await deleteAnnouncementSubmission(ann.id, sub.employeeId);
+                                      toast.success('Trainee submission deleted!');
+                                    }
+                                  }}
+                                  className="text-slate-400 hover:text-red-500 transition-colors p-0.5 rounded cursor-pointer"
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              </div>
+                            </div>
+                            {sub.message && (
+                              <p className="text-slate-700 bg-white p-2 rounded-lg border border-slate-100">
+                                {sub.message}
+                              </p>
+                            )}
+                            {(sub.photo || (sub.files && sub.files.length > 0)) && (
+                              <AnnouncementAttachmentView
+                                photo={sub.photo}
+                                files={sub.files}
+                                allowDownload={true}
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Discussion Thread (Collapsible) */}
               {isCommentsOpen && (

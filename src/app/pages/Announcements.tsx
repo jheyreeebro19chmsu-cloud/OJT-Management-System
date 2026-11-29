@@ -127,6 +127,7 @@ export function Announcements() {
     getCurrentEmployee,
     getActiveAnnouncements,
     getAnnouncementSubmission,
+    deleteAnnouncementSubmission,
     getAnnouncementSubmissionStatus,
     submitAnnouncementResponse,
     addAnnouncement,
@@ -1379,13 +1380,31 @@ export function Announcements() {
                   {/* Trainee's own submission review */}
                   {submission && (
                     <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2 shadow-2xs">
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
                         <p className="text-[10px] font-bold text-blue-700 uppercase tracking-wider">
                           Your Submitted Record (Reviewable by You & Instructor)
                         </p>
-                        <p className="text-[10px] text-slate-400 font-medium">
-                          Sent: {new Date(submission.submittedAt).toLocaleString()}
-                        </p>
+                        <div className="flex items-center gap-2">
+                          <p className="text-[10px] text-slate-400 font-medium">
+                            Sent: {new Date(submission.submittedAt).toLocaleString()}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (window.confirm('Delete your uploaded file(s) and response?')) {
+                                await deleteAnnouncementSubmission(announcement.id, activeUser.id);
+                                setMessageDrafts((prev) => ({ ...prev, [announcement.id]: '' }));
+                                setFilesDrafts((prev) => ({ ...prev, [announcement.id]: [] }));
+                                toast.success('Submission deleted and synced!');
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 text-[10px] font-bold transition-colors cursor-pointer"
+                            title="Delete your uploaded file(s) and response"
+                          >
+                            <Trash2 size={11} />
+                            Delete
+                          </button>
+                        </div>
                       </div>
                       {submission.message && (
                         <p className="text-xs text-slate-700 bg-slate-50 p-2 rounded-lg border border-slate-100 italic">

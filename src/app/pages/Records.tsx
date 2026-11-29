@@ -172,7 +172,9 @@ export function Records() {
       <motion.div
         initial={{ opacity: 0, y: -10 }}
         animate={{ opacity: 1, y: 0 }}
-        className="bg-gradient-to-br from-blue-800 to-blue-900 rounded-3xl p-5 text-white shadow-lg"
+        className={`bg-gradient-to-br from-blue-800 to-blue-900 rounded-3xl p-5 text-white shadow-lg ${
+          viewMode === 'monthly_dttr' ? 'no-print' : ''
+        }`}
       >
         <div className="flex items-center justify-between gap-3 mb-2 flex-wrap">
           <div className="flex items-center gap-2">

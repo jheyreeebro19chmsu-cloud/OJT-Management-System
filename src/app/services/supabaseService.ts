@@ -405,7 +405,9 @@ export type LiveSyncEventType =
   | 'announcement_updated'
   | 'announcement_deleted'
   | 'announcement_comment'
+  | 'announcement_comment_deleted'
   | 'announcement_submission'
+  | 'announcement_submission_deleted'
   | 'document_uploaded'
   | 'requirement_updated'
   | 'monitoring_updated'
@@ -3575,6 +3577,7 @@ export async function fetchAnnouncementSubmissions(): Promise<AnnouncementSubmis
       employeeId: sub.employee_id,
       message: sub.message || '',
       photo: sub.photo || undefined,
+      files: Array.isArray(sub.files) ? sub.files : undefined,
       submittedAt: sub.submitted_at || new Date().toISOString(),
     }));
   } catch (err) {
@@ -3587,11 +3590,16 @@ export async function createAnnouncementSubmission(submission: Omit<Announcement
   if (!isSupabaseConfigured()) return null;
 
   try {
+    const resolvedPhoto =
+      submission.photo ||
+      submission.files?.[0]?.fileUrl ||
+      submission.files?.[0]?.dataUrl ||
+      null;
     const payload = {
       announcement_id: submission.announcementId,
       employee_id: submission.employeeId,
       message: submission.message,
-      photo: submission.photo || null,
+      photo: resolvedPhoto,
       submitted_at: submission.submittedAt || new Date().toISOString(),
     };
 
@@ -3611,12 +3619,34 @@ export async function createAnnouncementSubmission(submission: Omit<Announcement
       announcementId: data?.announcement_id || submission.announcementId,
       employeeId: data?.employee_id || submission.employeeId,
       message: data?.message || submission.message,
-      photo: data?.photo || submission.photo,
+      photo: data?.photo || resolvedPhoto || undefined,
+      files: submission.files,
       submittedAt: data?.submitted_at || submission.submittedAt,
     };
   } catch (err) {
     console.warn('Create submission caught:', err);
     return null;
+  }
+}
+
+export async function deleteAnnouncementSubmission(announcementId: string, employeeId: string): Promise<boolean> {
+  if (!isSupabaseConfigured()) return true;
+
+  try {
+    const { error } = await supabase
+      .from('announcement_submissions')
+      .delete()
+      .eq('announcement_id', announcementId)
+      .eq('employee_id', employeeId);
+
+    if (error) {
+      console.warn('Error deleting announcement submission:', error);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('Delete submission caught:', err);
+    return false;
   }
 }
 

@@ -24,6 +24,7 @@ import {
   Loader2,
   ChevronLeft,
   ChevronRight,
+  Upload,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import React, { useState, useEffect, useMemo } from 'react';
@@ -159,6 +160,8 @@ export function AdminAnnouncements() {
     updateAnnouncement,
     deleteAnnouncement,
     getAnnouncementSubmission,
+    deleteAnnouncementSubmission,
+    announcementSubmissions,
     getAnnouncementSubmissionStatus,
     getAnnouncementComments,
     addAnnouncementComment,
@@ -997,6 +1000,82 @@ export function AdminAnnouncements() {
                               <Eye size={14} />
                               View Submissions
                             </button>
+                          </div>
+                        );
+                      })()}
+
+                      {/* Trainee Uploaded Files & Responses (visible whether or not requiresSubmission was toggled) */}
+                      {(() => {
+                        const annSubsMap = new Map<string, (typeof announcementSubmissions)[number]>();
+                        announcementSubmissions
+                          .filter((s) => s.announcementId === ann.id)
+                          .forEach((s) => annSubsMap.set(s.employeeId, s));
+                        activeSubmittableEmployees.forEach((emp) => {
+                          const s = getAnnouncementSubmission(ann.id, emp.id);
+                          if (s) annSubsMap.set(emp.id, s);
+                        });
+                        const annSubs = Array.from(annSubsMap.values());
+                        if (annSubs.length === 0) return null;
+                        return (
+                          <div className="mt-3 pt-3 border-t border-gray-100 space-y-2 no-print">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-[11px] font-bold text-blue-800 flex items-center gap-1.5">
+                                <Upload size={12} className="text-blue-600" />
+                                Trainee Uploads &amp; Responses ({annSubs.length})
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => setShowSubmissionsId(ann.id)}
+                                className="text-[10px] font-bold text-purple-700 hover:text-purple-900 underline cursor-pointer"
+                              >
+                                View All Details
+                              </button>
+                            </div>
+                            <div className="space-y-2 max-h-60 overflow-y-auto">
+                              {annSubs.map((sub) => {
+                                const emp = employees.find((e) => e.id === sub.employeeId || e.employeeId === sub.employeeId);
+                                return (
+                                  <div key={`${sub.announcementId}-${sub.employeeId}`} className="bg-blue-50/40 border border-blue-200/80 rounded-xl p-2.5 space-y-1.5 text-xs">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="font-bold text-slate-900 text-[11px]">
+                                        👤 {emp?.name || sub.employeeId}{' '}
+                                        {emp?.employeeId ? <span className="text-[10px] font-normal text-slate-500">({emp.employeeId})</span> : null}
+                                      </span>
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="text-[9px] text-slate-400">
+                                          {new Date(sub.submittedAt).toLocaleString()}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          title="Delete trainee upload & response across all accounts"
+                                          onClick={async () => {
+                                            if (window.confirm('Delete this trainee upload/submission across all accounts?')) {
+                                              await deleteAnnouncementSubmission(ann.id, sub.employeeId);
+                                              toast.success('Trainee submission deleted!');
+                                            }
+                                          }}
+                                          className="text-gray-400 hover:text-red-600 transition-colors p-0.5 rounded cursor-pointer"
+                                        >
+                                          <Trash2 size={12} />
+                                        </button>
+                                      </div>
+                                    </div>
+                                    {sub.message && (
+                                      <p className="text-[11px] text-slate-700 bg-white/80 p-2 rounded-lg border border-slate-100">
+                                        {sub.message}
+                                      </p>
+                                    )}
+                                    {(sub.photo || (sub.files && sub.files.length > 0)) && (
+                                      <AnnouncementAttachmentView
+                                        photo={sub.photo}
+                                        files={sub.files}
+                                        allowDownload={true}
+                                      />
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
                           </div>
                         );
                       })()}

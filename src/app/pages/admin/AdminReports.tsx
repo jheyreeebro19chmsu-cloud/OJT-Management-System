@@ -914,17 +914,19 @@ export function AdminReports() {
 
   return (
     <div className="space-y-6">
-      {/* Official Print-Only Header (CHMSU) */}
-      <div className="hidden print:block text-center border-b-2 border-gray-800 pb-4 mb-6">
-        <h1 className="text-base font-bold uppercase tracking-wider text-gray-900">Carlos Hilado Memorial State University</h1>
-        <p className="text-xs text-gray-600">College of Computer Studies • Bachelor of Science in Information Systems</p>
-        <h2 className="text-lg font-black uppercase text-blue-900 mt-2">
-          {activeTab === 'evaluation' ? 'Official OJT Performance Evaluation Report' : 'Official OJT Trainee Attendance Report'}
-        </h2>
-        <p className="text-xs text-gray-500 mt-0.5">
-          Academic Year: {selectedAcademicYear === 'all' ? (settings?.activeAcademicYear || '2026-2027') : selectedAcademicYear} • Date Generated: {new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}
-        </p>
-      </div>
+      {/* Official Print-Only Header (CHMSU) — hidden when printing standalone DTTR or CHMSU Evaluation/Questionnaire Sheet */}
+      {activeTab !== 'monthly_dttr' && !officialSheetModal && (
+        <div className="hidden print:block text-center border-b-2 border-gray-800 pb-4 mb-6">
+          <h1 className="text-base font-bold uppercase tracking-wider text-gray-900">Carlos Hilado Memorial State University</h1>
+          <p className="text-xs text-gray-600">College of Computer Studies • Bachelor of Science in Information Systems</p>
+          <h2 className="text-lg font-black uppercase text-blue-900 mt-2">
+            {activeTab === 'evaluation' ? 'Official OJT Performance Evaluation Report' : 'Official OJT Trainee Attendance Report'}
+          </h2>
+          <p className="text-xs text-gray-500 mt-0.5">
+            Academic Year: {selectedAcademicYear === 'all' ? (settings?.activeAcademicYear || '2026-2027') : selectedAcademicYear} • Date Generated: {new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}
+          </p>
+        </div>
+      )}
 
       {/* Top Header & Tab Navigation */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 flex-wrap no-print">
@@ -1115,7 +1117,7 @@ export function AdminReports() {
       {/* EVALUATION REPORT VIEW                                    */}
       {/* ========================================================= */}
       {activeTab === 'evaluation' && (
-        <div className="space-y-6">
+        <div className={`space-y-6 ${officialSheetModal ? 'print:hidden' : ''}`}>
           {/* Evaluation Filters */}
           <div className="bg-white p-4 rounded-3xl border border-gray-200/80 shadow-sm flex flex-wrap items-center justify-between gap-3 no-print">
             <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[280px]">

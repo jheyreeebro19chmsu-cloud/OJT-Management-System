@@ -313,6 +313,7 @@ interface AppContextType {
     files?: TraineeDocumentFile[]
   ) => AnnouncementSubmission;
   getAnnouncementSubmission: (announcementId: string, employeeId: string) => AnnouncementSubmission | null;
+  deleteAnnouncementSubmission: (announcementId: string, employeeId: string) => Promise<boolean>;
   getAnnouncementSubmissionStatus: (announcement: Announcement, employeeId: string) => 'passed' | 'missed' | 'pending';
   addAnnouncementComment: (comment: Omit<AnnouncementComment, 'id'>) => Promise<AnnouncementComment>;
   getAnnouncementComments: (announcementId: string) => AnnouncementComment[];
@@ -2023,6 +2024,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
           saveToStorage(STORAGE_KEYS.ANNOUNCEMENT_COMMENTS, next);
           return next;
         });
+      } else if (type === 'announcement_comment_deleted' && payload.announcementId && payload.commentId) {
+        setAnnouncementComments((prev) => {
+          const next = prev.filter((c) => c.id !== payload.commentId);
+          saveToStorage(STORAGE_KEYS.ANNOUNCEMENT_COMMENTS, next);
+          return next;
+        });
+        setAnnouncements((prev) => {
+          const updated = prev.map((a) => {
+            if (a.id !== payload.announcementId || !a.comments || typeof a.comments !== 'string') return a;
+            try {
+              const parsed = JSON.parse(a.comments);
+              if (Array.isArray(parsed)) {
+                const filtered = parsed.filter((c: AnnouncementComment) => c.id !== payload.commentId);
+                return { ...a, comments: filtered.length > 0 ? JSON.stringify(filtered) : null };
+              }
+            } catch {}
+            return a;
+          });
+          saveToStorage(STORAGE_KEYS.ANNOUNCEMENTS, updated);
+          return updated;
+        });
       } else if (type === 'announcement_submission' && payload.submission) {
         setAnnouncementSubmissions((prev) => {
           const next = [
@@ -2035,6 +2057,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 )
             ),
           ];
+          saveToStorage(STORAGE_KEYS.ANNOUNCEMENT_SUBMISSIONS, next);
+          return next;
+        });
+      } else if (type === 'announcement_submission_deleted' && payload.announcementId && payload.employeeId) {
+        try {
+          localStorage.removeItem(`ojt_ann_sub_files_${payload.announcementId}_${payload.employeeId}`);
+        } catch {}
+        setAnnouncementSubmissions((prev) => {
+          const next = prev.filter(
+            (s) => !(s.announcementId === payload.announcementId && s.employeeId === payload.employeeId)
+          );
           saveToStorage(STORAGE_KEYS.ANNOUNCEMENT_SUBMISSIONS, next);
           return next;
         });
@@ -6035,12 +6068,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     files?: TraineeDocumentFile[]
   ): AnnouncementSubmission => {
     const now = new Date().toISOString();
+    const resolvedPhoto = photo || files?.[0]?.fileUrl || files?.[0]?.dataUrl || undefined;
     let saved: AnnouncementSubmission = {
       id: `ann-sub-${Date.now()}`,
       announcementId,
       employeeId,
       message,
-      photo,
+      photo: resolvedPhoto,
       files,
       submittedAt: now,
     };
@@ -6053,7 +6087,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const existing = prev.find((s) => s.announcementId === announcementId && s.employeeId === employeeId);
       let updated: AnnouncementSubmission[];
       if (existing) {
-        saved = { ...existing, message, photo: photo ?? existing.photo, files: files ?? existing.files, submittedAt: now };
+        saved = { ...existing, message, photo: resolvedPhoto ?? existing.photo, files: files ?? existing.files, submittedAt: now };
         updated = prev.map((s) => (s.id === existing.id ? saved : s));
       } else {
         updated = [saved, ...prev];
@@ -6072,12 +6106,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
         announcementId,
         employeeId,
         message,
-        photo,
+        photo: resolvedPhoto,
+        files,
         submittedAt: now,
       }).catch((err) => console.warn('Supabase create submission error:', err));
     }
 
     return saved;
+  };
+
+  const deleteAnnouncementSubmission = async (announcementId: string, employeeId: string): Promise<boolean> => {
+    try {
+      localStorage.removeItem(`ojt_ann_sub_files_${announcementId}_${employeeId}`);
+    } catch {}
+    setAnnouncementSubmissions((prev) => {
+      const next = prev.filter((s) => !(s.announcementId === announcementId && s.employeeId === employeeId));
+      saveToStorage(STORAGE_KEYS.ANNOUNCEMENT_SUBMISSIONS, next);
+      try {
+        window.dispatchEvent(new Event('storage'));
+      } catch {}
+      return next;
+    });
+
+    supabaseService.broadcastLiveEvent('announcement_submission_deleted', { announcementId, employeeId });
+
+    if (useSupabase) {
+      await supabaseService.deleteAnnouncementSubmission(announcementId, employeeId);
+    }
+
+    return true;
   };
 
   const getAnnouncementSubmission = (announcementId: string, employeeId: string): AnnouncementSubmission | null => {
@@ -6223,6 +6280,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       saveToStorage(STORAGE_KEYS.ANNOUNCEMENTS, updated);
       return updated;
     });
+
+    supabaseService.broadcastLiveEvent('announcement_comment_deleted', { announcementId, commentId });
 
     if (useSupabase) {
       try {
@@ -7340,6 +7399,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         getActiveAnnouncements,
         submitAnnouncementResponse,
         getAnnouncementSubmission,
+        deleteAnnouncementSubmission,
         getAnnouncementSubmissionStatus,
         addAnnouncementComment,
         getAnnouncementComments,
