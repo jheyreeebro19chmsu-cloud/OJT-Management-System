@@ -181,6 +181,24 @@ export function HTERecords() {
 
   // Map employee info with records (filtered to deployed trainees only)
   const enrichedRecords = useMemo(() => {
+    const empLookup = new Map<string, (typeof employees)[number]>();
+    employees.forEach((e) => {
+      if (e.id) {
+        empLookup.set(e.id, e);
+        empLookup.set(e.id.toLowerCase(), e);
+      }
+      if (e.employeeId && !empLookup.has(e.employeeId)) {
+        empLookup.set(e.employeeId, e);
+        empLookup.set(e.employeeId.toLowerCase(), e);
+      }
+      if (e.email && !empLookup.has(e.email.toLowerCase())) {
+        empLookup.set(e.email.toLowerCase(), e);
+      }
+      if (e.name && !empLookup.has(e.name.toLowerCase())) {
+        empLookup.set(e.name.toLowerCase(), e);
+      }
+    });
+
     return timeRecords
       .filter((r) => {
         if (assignedTraineeIds.size === 0) return false;
@@ -190,13 +208,9 @@ export function HTERecords() {
         );
       })
       .map((r) => {
-      const emp = employees.find(
-        (e) =>
-          e.id === r.employeeId ||
-          e.employeeId === r.employeeId ||
-          (e.email && r.employeeId && e.email.toLowerCase() === r.employeeId.toLowerCase()) ||
-          (e.name && r.employeeId && e.name.toLowerCase() === r.employeeId.toLowerCase())
-      );
+      const emp = r.employeeId
+        ? empLookup.get(r.employeeId) || empLookup.get(r.employeeId.toLowerCase())
+        : undefined;
 
       let displayName = emp?.name;
       let displayCode = emp?.employeeId;

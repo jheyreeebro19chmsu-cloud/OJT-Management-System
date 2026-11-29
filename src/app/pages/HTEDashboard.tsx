@@ -257,6 +257,40 @@ export function HTEDashboard() {
 
   // Compute rendered hours
   const traineeStats = useMemo(() => {
+    const recordsById = new Map<string, typeof timeRecords>();
+    const recordsByName = new Map<string, typeof timeRecords>();
+    const pushRec = (map: Map<string, typeof timeRecords>, key: string | undefined, rec: (typeof timeRecords)[number]) => {
+      if (!key) return;
+      const list = map.get(key);
+      if (list) list.push(rec);
+      else map.set(key, [rec]);
+    };
+    timeRecords.forEach((r) => {
+      if (r.employeeId) {
+        pushRec(recordsById, r.employeeId, r);
+        const lower = r.employeeId.toLowerCase();
+        if (lower !== r.employeeId) pushRec(recordsById, lower, r);
+      }
+      const empName = (r as any).employeeName;
+      if (empName && typeof empName === 'string') {
+        pushRec(recordsByName, empName.trim().toLowerCase(), r);
+      }
+    });
+
+    const evalEmpIds = new Set<string>();
+    evaluations.forEach((ev) => {
+      if (ev.employeeId) {
+        evalEmpIds.add(ev.employeeId);
+        evalEmpIds.add(ev.employeeId.toLowerCase());
+      }
+    });
+    hostFeedback.forEach((hf) => {
+      if (hf.employeeId) {
+        evalEmpIds.add(hf.employeeId);
+        evalEmpIds.add(hf.employeeId.toLowerCase());
+      }
+    });
+
     return trainees.map((t) => {
       const validIds = new Set<string>();
       if (t.id) {
@@ -271,15 +305,14 @@ export function HTEDashboard() {
         validIds.add(t.email.toLowerCase());
       }
 
-      const records = timeRecords.filter((r) => {
-        if (!r.employeeId) return false;
-        const rId = r.employeeId.toLowerCase();
-        return (
-          validIds.has(r.employeeId) ||
-          validIds.has(rId) ||
-          (t.name && (r as any).employeeName && (r as any).employeeName.trim().toLowerCase() === t.name.trim().toLowerCase())
-        );
+      const matchedSet = new Set<(typeof timeRecords)[number]>();
+      validIds.forEach((idKey) => {
+        recordsById.get(idKey)?.forEach((rec) => matchedSet.add(rec));
       });
+      if (t.name) {
+        recordsByName.get(t.name.trim().toLowerCase())?.forEach((rec) => matchedSet.add(rec));
+      }
+      const records = Array.from(matchedSet);
 
       const totalHoursFromRecords = records.reduce((acc, r) => {
         if (r.totalHours != null && !isNaN(Number(r.totalHours))) {
@@ -301,9 +334,13 @@ export function HTEDashboard() {
       const renderedHours = Math.max(calculatedRendered, directRendered);
       const requiredHours = t.requiredHours || 600;
       const progress = Math.min(Math.round((renderedHours / requiredHours) * 100), 100);
-      const hasEvaluation =
-        evaluations.some((ev) => validIds.has(ev.employeeId) || (ev.employeeId && validIds.has(ev.employeeId.toLowerCase()))) ||
-        hostFeedback.some((hf) => validIds.has(hf.employeeId) || (hf.employeeId && validIds.has(hf.employeeId.toLowerCase())));
+      let hasEvaluation = false;
+      for (const idKey of validIds) {
+        if (evalEmpIds.has(idKey)) {
+          hasEvaluation = true;
+          break;
+        }
+      }
 
       return {
         ...t,
@@ -367,6 +404,21 @@ export function HTEDashboard() {
       if (t.email) validTraineeIds.add(t.email.toLowerCase());
     });
 
+    const empLookup = new Map<string, (typeof employees)[number]>();
+    employees.forEach((e) => {
+      if (e.id) {
+        empLookup.set(e.id, e);
+        empLookup.set(e.id.toLowerCase(), e);
+      }
+      if (e.employeeId && !empLookup.has(e.employeeId)) {
+        empLookup.set(e.employeeId, e);
+        empLookup.set(e.employeeId.toLowerCase(), e);
+      }
+      if (e.email && !empLookup.has(e.email.toLowerCase())) {
+        empLookup.set(e.email.toLowerCase(), e);
+      }
+    });
+
     return timeRecords
       .filter((r) => {
         if (validTraineeIds.size === 0) return false;
@@ -376,12 +428,9 @@ export function HTEDashboard() {
         );
       })
       .map((r) => {
-        const emp = employees.find(
-          (e) =>
-            e.id === r.employeeId ||
-            e.employeeId === r.employeeId ||
-            (e.email && r.employeeId && e.email.toLowerCase() === r.employeeId.toLowerCase())
-        );
+        const emp = r.employeeId
+          ? empLookup.get(r.employeeId) || empLookup.get(r.employeeId.toLowerCase())
+          : undefined;
 
         let displayName = emp?.name;
         let displayCode = emp?.employeeId;

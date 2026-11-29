@@ -24,6 +24,8 @@ import {
   Filter,
   RotateCcw,
   ArrowUpDown,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { toast } from 'sonner';
@@ -34,6 +36,7 @@ import { AnnouncementAttachmentView } from '../components/AnnouncementAttachment
 import { formatFileSize, parseAnnouncementAttachment } from '../utils/attachmentHelper';
 import { sortAnnouncements } from '../utils/announcementHelper';
 import { uploadDocumentToStorage as uploadDocFast } from '../utils/documentStorage';
+import { getPaginationWindow } from '../utils/pagination';
 
 function toLocalDateStr(isoStr?: string): string {
   if (!isoStr) return '';
@@ -166,6 +169,8 @@ export function HTEAnnouncements() {
   const [timePeriod, setTimePeriod] = useState<'all' | 'morning' | 'afternoon' | 'evening'>('all');
   const [filterTime, setFilterTime] = useState('');
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
+  const [annPage, setAnnPage] = useState(1);
+  const [annPerPage, setAnnPerPage] = useState(8);
   const [showModal, setShowModal] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -307,6 +312,17 @@ export function HTEAnnouncements() {
     filterTime,
     sortOrder,
   ]);
+
+  useEffect(() => {
+    setAnnPage(1);
+  }, [searchTerm, activeFilter, filterDate, datePreset, timePeriod, filterTime, sortOrder, annPerPage]);
+
+  const totalAnnPages = Math.max(1, Math.ceil(filtered.length / annPerPage));
+  const safeAnnPage = Math.min(annPage, totalAnnPages);
+  const paginatedAnnouncements = useMemo(() => {
+    const start = (safeAnnPage - 1) * annPerPage;
+    return filtered.slice(start, start + annPerPage);
+  }, [filtered, safeAnnPage, annPerPage]);
 
   // Open Add Modal
   const handleOpenAdd = () => {
@@ -741,7 +757,7 @@ export function HTEAnnouncements() {
 
       {/* Announcements List */}
       <div className="space-y-4">
-        {filtered.map((ann) => {
+        {paginatedAnnouncements.map((ann) => {
           const typeMeta = TYPE_CONFIG[ann.type || 'info'];
           const userIsAuthor = isAuthor(ann);
           const comments = getAnnouncementComments(ann.id);
@@ -975,6 +991,68 @@ export function HTEAnnouncements() {
             </div>
           );
         })}
+
+        {filtered.length > 0 && (
+          <div className="bg-white rounded-3xl border border-slate-200/80 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs text-xs text-slate-500 no-print">
+            <div className="flex items-center gap-3 flex-wrap">
+              <span>
+                Showing{' '}
+                <strong className="text-slate-800">{(safeAnnPage - 1) * annPerPage + 1}</strong> to{' '}
+                <strong className="text-slate-800">
+                  {Math.min(safeAnnPage * annPerPage, filtered.length)}
+                </strong>{' '}
+                of <strong className="text-slate-800">{filtered.length}</strong> announcements
+              </span>
+              <div className="flex items-center gap-1.5">
+                <span>Per page:</span>
+                <select
+                  value={annPerPage}
+                  onChange={(e) => setAnnPerPage(Number(e.target.value))}
+                  className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                >
+                  <option value={8}>8</option>
+                  <option value={16}>16</option>
+                  <option value={32}>32</option>
+                </select>
+              </div>
+            </div>
+
+            {totalAnnPages > 1 && (
+              <div className="flex items-center gap-1 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setAnnPage((p) => Math.max(1, Math.min(p, totalAnnPages) - 1))}
+                  disabled={safeAnnPage <= 1}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <ChevronLeft size={14} /> Prev
+                </button>
+                {getPaginationWindow(safeAnnPage, totalAnnPages, 7).map((pageNum) => (
+                  <button
+                    key={pageNum}
+                    type="button"
+                    onClick={() => setAnnPage(pageNum)}
+                    className={`min-w-[32px] h-8 px-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                      pageNum === safeAnnPage
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {pageNum}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setAnnPage((p) => Math.min(totalAnnPages, Math.min(p, totalAnnPages) + 1))}
+                  disabled={safeAnnPage >= totalAnnPages}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  Next <ChevronRight size={14} />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Empty State */}
         {filtered.length === 0 && (

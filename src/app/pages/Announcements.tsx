@@ -26,6 +26,8 @@ import {
   Upload,
   FileText,
   Eye,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import React, { useMemo, useState, useEffect } from 'react';
 import { toast } from 'sonner';
@@ -38,6 +40,7 @@ import { AnnouncementAttachmentView } from '../components/AnnouncementAttachment
 import { formatFileSize } from '../utils/attachmentHelper';
 import { sortAnnouncements } from '../utils/announcementHelper';
 import { uploadDocumentToStorage as uploadDocFast } from '../utils/documentStorage';
+import { getPaginationWindow } from '../utils/pagination';
 
 const inflightFeedUploads = new Map<string, Promise<{ fileUrl: string; dataUrl: string }>>();
 
@@ -231,6 +234,9 @@ export function Announcements() {
   const [timePeriod, setTimePeriod] = useState<'all' | 'morning' | 'afternoon' | 'evening'>('all');
   const [filterTime, setFilterTime] = useState('');
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
+  const [annPage, setAnnPage] = useState(1);
+  const [annPerPage, setAnnPerPage] = useState(8);
+  const [showAllCommentsByAnn, setShowAllCommentsByAnn] = useState<Record<string, boolean>>({});
 
   // Inline Date & Time adjustment state for Instructors
   const [editingDateTimeId, setEditingDateTimeId] = useState<string | null>(null);
@@ -378,6 +384,32 @@ export function Announcements() {
     filterTime,
     sortOrder,
   ]);
+
+  useEffect(() => {
+    setAnnPage(1);
+  }, [
+    sourceFilter,
+    typeFilter,
+    searchQuery,
+    filterDate,
+    datePreset,
+    timePeriod,
+    filterTime,
+    sortOrder,
+    annPerPage,
+  ]);
+
+  const totalAnnPages = Math.max(1, Math.ceil(filteredAnnouncements.length / annPerPage));
+  const safeAnnPage = Math.min(annPage, totalAnnPages);
+  const paginatedAnnouncements = useMemo(() => {
+    const start = (safeAnnPage - 1) * annPerPage;
+    return filteredAnnouncements.slice(start, start + annPerPage);
+  }, [filteredAnnouncements, safeAnnPage, annPerPage]);
+
+  const activeSubmittableEmployees = useMemo(
+    () => employees.filter((e) => e.active && e.position !== 'OJT Instructor'),
+    [employees]
+  );
 
   const onPickFiles = (announcementId: string, fileList?: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -1171,7 +1203,8 @@ export function Announcements() {
           )}
         </div>
       ) : (
-        filteredAnnouncements.map((announcement) => {
+        <>
+        {paginatedAnnouncements.map((announcement) => {
           const submission = activeUser ? getAnnouncementSubmission(announcement.id, activeUser.id) : null;
           const status = activeUser ? getAnnouncementSubmissionStatus(announcement, activeUser.id) : 'pending';
           const typeConf = TYPE_CONFIG[announcement.type || 'info'] || TYPE_CONFIG.info;
@@ -1389,9 +1422,8 @@ export function Announcements() {
 
                   {/* Instructor view of all Trainee Submissions on this announcement */}
                   {isInstructor && (
-                    <div className="space-y-2 pt-1">
-                      {employees
-                        .filter((e) => e.active && e.position !== 'OJT Instructor')
+                    <div className="space-y-2 pt-1 max-h-64 overflow-y-auto">
+                      {activeSubmittableEmployees
                         .map((emp) => {
                           const empSub = getAnnouncementSubmission(announcement.id, emp.id);
                           if (!empSub) return null;
@@ -1505,52 +1537,77 @@ export function Announcements() {
                 </div>
 
                 {/* Existing Comments */}
-                <div className="space-y-2 mb-3">
-                  {getAnnouncementComments(announcement.id).map((c) => (
-                    <div key={c.id} className="bg-gray-50 border border-gray-100 rounded-xl p-2.5 text-xs">
-                      <div className="flex items-center justify-between mb-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-bold text-gray-800">{c.authorName}</span>
-                          <span
-                            className={`text-[9px] px-1.5 py-0.2 rounded-full font-bold uppercase ${
-                              c.authorRole === 'admin'
-                                ? 'bg-amber-100 text-amber-800'
-                                : c.authorRole === 'host'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-blue-100 text-blue-800'
-                            }`}
-                          >
-                            {c.authorRole === 'admin' ? 'Instructor' : c.authorRole === 'host' ? 'HTE' : 'Trainee'}
-                          </span>
+                {(() => {
+                  const allComments = getAnnouncementComments(announcement.id);
+                  const isExpanded = Boolean(showAllCommentsByAnn[announcement.id]);
+                  const visibleComments =
+                    allComments.length > 5 && !isExpanded ? allComments.slice(-5) : allComments;
+
+                  return (
+                    <div className="space-y-2 mb-3">
+                      {allComments.length > 5 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShowAllCommentsByAnn((prev) => ({
+                              ...prev,
+                              [announcement.id]: !prev[announcement.id],
+                            }))
+                          }
+                          className="text-[11px] font-bold text-blue-600 hover:text-blue-800 hover:underline cursor-pointer"
+                        >
+                          {isExpanded
+                            ? 'Show recent comments only'
+                            : `View all ${allComments.length} comments (${allComments.length - 5} earlier hidden)`}
+                        </button>
+                      )}
+                      {visibleComments.map((c) => (
+                        <div key={c.id} className="bg-gray-50 border border-gray-100 rounded-xl p-2.5 text-xs">
+                          <div className="flex items-center justify-between mb-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-bold text-gray-800">{c.authorName}</span>
+                              <span
+                                className={`text-[9px] px-1.5 py-0.2 rounded-full font-bold uppercase ${
+                                  c.authorRole === 'admin'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : c.authorRole === 'host'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-blue-100 text-blue-800'
+                                }`}
+                              >
+                                {c.authorRole === 'admin' ? 'Instructor' : c.authorRole === 'host' ? 'HTE' : 'Trainee'}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[10px] text-gray-400">
+                                {new Date(c.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              </span>
+                              {(isInstructor || c.employeeId === activeUser.id || c.authorName === authorName) && (
+                                <button
+                                  type="button"
+                                  title="Delete comment"
+                                  onClick={async () => {
+                                    if (window.confirm('Delete this comment?')) {
+                                      await deleteAnnouncementComment(announcement.id, c.id);
+                                      toast.success('Comment deleted!');
+                                    }
+                                  }}
+                                  className="text-gray-300 hover:text-red-500 transition-colors p-0.5 rounded cursor-pointer"
+                                >
+                                  <Trash2 size={11} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <p className="text-gray-700 leading-relaxed">{c.content}</p>
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[10px] text-gray-400">
-                            {new Date(c.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                          </span>
-                          {(isInstructor || c.employeeId === activeUser.id || c.authorName === authorName) && (
-                            <button
-                              type="button"
-                              title="Delete comment"
-                              onClick={async () => {
-                                if (window.confirm('Delete this comment?')) {
-                                  await deleteAnnouncementComment(announcement.id, c.id);
-                                  toast.success('Comment deleted!');
-                                }
-                              }}
-                              className="text-gray-300 hover:text-red-500 transition-colors p-0.5 rounded cursor-pointer"
-                            >
-                              <Trash2 size={11} />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      <p className="text-gray-700 leading-relaxed">{c.content}</p>
+                      ))}
+                      {allComments.length === 0 && (
+                        <p className="text-[11px] text-gray-400 italic">No comments yet. Be the first to start the discussion!</p>
+                      )}
                     </div>
-                  ))}
-                  {getAnnouncementComments(announcement.id).length === 0 && (
-                    <p className="text-[11px] text-gray-400 italic">No comments yet. Be the first to start the discussion!</p>
-                  )}
-                </div>
+                  );
+                })()}
 
                 {/* Post Comment Input */}
                 <div className="flex items-center gap-2">
@@ -1589,7 +1646,70 @@ export function Announcements() {
               </div>
             </div>
           );
-        })
+        })}
+
+        {filteredAnnouncements.length > 0 && (
+          <div className="rounded-2xl bg-white border border-slate-200/80 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs text-xs text-slate-500 no-print">
+            <div className="flex items-center gap-3 flex-wrap">
+              <span>
+                Showing{' '}
+                <strong className="text-slate-800">{(safeAnnPage - 1) * annPerPage + 1}</strong> to{' '}
+                <strong className="text-slate-800">
+                  {Math.min(safeAnnPage * annPerPage, filteredAnnouncements.length)}
+                </strong>{' '}
+                of <strong className="text-slate-800">{filteredAnnouncements.length}</strong> announcements
+              </span>
+              <div className="flex items-center gap-1.5">
+                <span>Per page:</span>
+                <select
+                  value={annPerPage}
+                  onChange={(e) => setAnnPerPage(Number(e.target.value))}
+                  className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                >
+                  <option value={8}>8</option>
+                  <option value={16}>16</option>
+                  <option value={32}>32</option>
+                </select>
+              </div>
+            </div>
+
+            {totalAnnPages > 1 && (
+              <div className="flex items-center gap-1 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setAnnPage((p) => Math.max(1, Math.min(p, totalAnnPages) - 1))}
+                  disabled={safeAnnPage <= 1}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <ChevronLeft size={14} /> Prev
+                </button>
+                {getPaginationWindow(safeAnnPage, totalAnnPages, 7).map((pageNum) => (
+                  <button
+                    key={pageNum}
+                    type="button"
+                    onClick={() => setAnnPage(pageNum)}
+                    className={`min-w-[32px] h-8 px-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                      pageNum === safeAnnPage
+                        ? 'bg-blue-700 text-white shadow-2xs'
+                        : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {pageNum}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setAnnPage((p) => Math.min(totalAnnPages, Math.min(p, totalAnnPages) + 1))}
+                  disabled={safeAnnPage >= totalAnnPages}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  Next <ChevronRight size={14} />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        </>
       )}
     </div>
   );

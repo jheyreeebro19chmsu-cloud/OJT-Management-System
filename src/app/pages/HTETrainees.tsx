@@ -181,6 +181,26 @@ export function HTETrainees() {
 
   // Calculate rendered hours for each trainee
   const traineeData = useMemo(() => {
+    const recordsById = new Map<string, typeof timeRecords>();
+    const recordsByName = new Map<string, typeof timeRecords>();
+    const pushRec = (map: Map<string, typeof timeRecords>, key: string | undefined, rec: (typeof timeRecords)[number]) => {
+      if (!key) return;
+      const list = map.get(key);
+      if (list) list.push(rec);
+      else map.set(key, [rec]);
+    };
+    timeRecords.forEach((r) => {
+      if (r.employeeId) {
+        pushRec(recordsById, r.employeeId, r);
+        const lower = r.employeeId.toLowerCase();
+        if (lower !== r.employeeId) pushRec(recordsById, lower, r);
+      }
+      const empName = (r as any).employeeName;
+      if (empName && typeof empName === 'string') {
+        pushRec(recordsByName, empName.trim().toLowerCase(), r);
+      }
+    });
+
     return trainees.map((trainee) => {
       const validIds = new Set<string>();
       if (trainee.id) {
@@ -195,15 +215,14 @@ export function HTETrainees() {
         validIds.add(trainee.email.toLowerCase());
       }
 
-      const records = timeRecords.filter((r) => {
-        if (!r.employeeId) return false;
-        const rId = r.employeeId.toLowerCase();
-        return (
-          validIds.has(r.employeeId) ||
-          validIds.has(rId) ||
-          (trainee.name && (r as any).employeeName && (r as any).employeeName.trim().toLowerCase() === trainee.name.trim().toLowerCase())
-        );
+      const matchedSet = new Set<(typeof timeRecords)[number]>();
+      validIds.forEach((idKey) => {
+        recordsById.get(idKey)?.forEach((rec) => matchedSet.add(rec));
       });
+      if (trainee.name) {
+        recordsByName.get(trainee.name.trim().toLowerCase())?.forEach((rec) => matchedSet.add(rec));
+      }
+      const records = Array.from(matchedSet);
 
       const totalHoursFromRecords = records.reduce((acc, r) => {
         if (r.totalHours != null && !isNaN(Number(r.totalHours))) {

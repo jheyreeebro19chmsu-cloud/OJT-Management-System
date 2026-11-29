@@ -153,9 +153,20 @@ export function HTEEvaluations() {
     }
   };
 
+  const evaluationLookupMap = useMemo(() => {
+    const map = new Map<string, Evaluation>();
+    evaluations.forEach((e) => {
+      if (e.employeeId && !map.has(e.employeeId)) {
+        map.set(e.employeeId, e);
+      }
+    });
+    return map;
+  }, [evaluations]);
+
   const getEmployeeEvaluation = (emp: Employee) => {
-    return evaluations.find(
-      (e) => e.employeeId === emp.id || (emp.employeeId && e.employeeId === emp.employeeId)
+    return (
+      evaluationLookupMap.get(emp.id) ||
+      (emp.employeeId ? evaluationLookupMap.get(emp.employeeId) : undefined)
     );
   };
 
@@ -540,24 +551,70 @@ export function HTEEvaluations() {
     }
   };
 
-  const getEmpStats = (empId: string) => {
-    const targetEmp = employees.find((e) => e.id === empId || e.employeeId === empId);
-    const validIds = new Set<string>();
-    if (empId) validIds.add(empId);
-    if (targetEmp?.id) validIds.add(targetEmp.id);
-    if (targetEmp?.employeeId) validIds.add(targetEmp.employeeId);
-    if (targetEmp?.email) validIds.add(targetEmp.email.toLowerCase());
+  const empStatsMap = useMemo(() => {
+    const byId = new Map<string, typeof timeRecords>();
+    const byName = new Map<string, typeof timeRecords>();
+    const pushRec = (map: Map<string, typeof timeRecords>, key: string | undefined, rec: (typeof timeRecords)[number]) => {
+      if (!key) return;
+      const list = map.get(key);
+      if (list) list.push(rec);
+      else map.set(key, [rec]);
+    };
 
-    const recs = timeRecords.filter(
-      (r) =>
-        validIds.has(r.employeeId) ||
-        (r.employeeId && validIds.has(r.employeeId.toLowerCase())) ||
-        (targetEmp?.name && (r as any).employeeName === targetEmp.name)
-    );
-    const totalHours = Math.round(recs.reduce((s, r) => s + (Number(r.totalHours) || 0), 0) * 10) / 10;
-    const present = recs.filter((r) => r.status === 'present' || r.status === 'overtime').length;
-    const late = recs.filter((r) => r.status === 'late').length;
-    return { totalHours, present, late, totalDays: recs.length };
+    timeRecords.forEach((r) => {
+      if (r.employeeId) {
+        pushRec(byId, r.employeeId, r);
+        const lower = r.employeeId.toLowerCase();
+        if (lower !== r.employeeId) pushRec(byId, lower, r);
+      }
+      const empName = (r as any).employeeName;
+      if (empName) pushRec(byName, empName, r);
+    });
+
+    const statsMap = new Map<string, { totalHours: number; present: number; late: number; totalDays: number }>();
+    employees.forEach((targetEmp) => {
+      const matched = new Set<(typeof timeRecords)[number]>();
+      const candidateKeys = [
+        targetEmp.id,
+        targetEmp.id?.toLowerCase(),
+        targetEmp.employeeId,
+        targetEmp.employeeId?.toLowerCase(),
+        targetEmp.email?.toLowerCase(),
+      ].filter(Boolean) as string[];
+
+      candidateKeys.forEach((k) => {
+        byId.get(k)?.forEach((rec) => matched.add(rec));
+      });
+      if (targetEmp.name) {
+        byName.get(targetEmp.name)?.forEach((rec) => matched.add(rec));
+      }
+
+      let hoursSum = 0;
+      let present = 0;
+      let late = 0;
+      matched.forEach((r) => {
+        hoursSum += Number(r.totalHours) || 0;
+        if (r.status === 'present' || r.status === 'overtime') present++;
+        else if (r.status === 'late') late++;
+      });
+
+      const stats = {
+        totalHours: Math.round(hoursSum * 10) / 10,
+        present,
+        late,
+        totalDays: matched.size,
+      };
+      if (targetEmp.id) statsMap.set(targetEmp.id, stats);
+      if (targetEmp.employeeId && !statsMap.has(targetEmp.employeeId)) {
+        statsMap.set(targetEmp.employeeId, stats);
+      }
+    });
+
+    return statsMap;
+  }, [employees, timeRecords]);
+
+  const getEmpStats = (empId: string) => {
+    return empStatsMap.get(empId) || { totalHours: 0, present: 0, late: 0, totalDays: 0 };
   };
 
   const courses = useMemo(() => {
@@ -582,7 +639,7 @@ export function HTEEvaluations() {
 
   React.useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, filterCourse]);
+  }, [searchTerm, filterCourse, selectedAcademicYear]);
 
   const totalPages = Math.ceil(filteredTrainees.length / ITEMS_PER_PAGE) || 1;
 

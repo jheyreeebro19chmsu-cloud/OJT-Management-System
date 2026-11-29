@@ -27,6 +27,8 @@ import {
   Edit2,
   Sparkles,
   CheckCircle,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useNavigate, Link } from 'react-router-dom';
@@ -39,6 +41,7 @@ import { REQUIRED_TRAINEE_DOCUMENTS, REQUIRED_TRAINEE_DOC_KEYS } from '../data/d
 import { downloadDocument, getFileCategory, resolveSafeDocumentViewUrl } from '../utils/attachmentHelper';
 import { logActivity } from '../services/activityLogService';
 import { isTraineeEnrolledAndDeployed, hasRealUploadedDocFile } from '../utils/hteLocation';
+import { getPaginationWindow } from '../utils/pagination';
 
 export const STANDARD_REQUIRED_DOCS = REQUIRED_TRAINEE_DOCUMENTS;
 
@@ -113,6 +116,8 @@ export function Documents() {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'attached' | 'missing'>('all');
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
+  const [docPage, setDocPage] = useState(1);
+  const [docPerPage, setDocPerPage] = useState(10);
 
   // Trainee can add more custom documents
   const [addDocDialog, setAddDocDialog] = useState<{
@@ -412,6 +417,17 @@ export function Documents() {
       return true;
     });
   }, [allDocRequirements, submittedDocs, statusFilter, searchQuery]);
+
+  useEffect(() => {
+    setDocPage(1);
+  }, [statusFilter, searchQuery, docPerPage]);
+
+  const totalDocPages = Math.max(1, Math.ceil(filteredDocRequirements.length / docPerPage));
+  const safeDocPage = Math.min(docPage, totalDocPages);
+  const paginatedDocRequirements = useMemo(() => {
+    const start = (safeDocPage - 1) * docPerPage;
+    return filteredDocRequirements.slice(start, start + docPerPage);
+  }, [filteredDocRequirements, safeDocPage, docPerPage]);
 
   const resolveDocDataUrl = (docKey: string, docItem?: TraineeDocumentItem): string => {
     const isBadUrl = (u?: string) =>
@@ -1953,7 +1969,7 @@ export function Documents() {
           </div>
         ) : (
           <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs divide-y divide-slate-100 overflow-hidden">
-            {filteredDocRequirements.map((item) => {
+            {paginatedDocRequirements.map((item) => {
               const doc = getDocItem(item.key);
               const resolvedFiles = doc ? resolveDocFiles(item.key, doc) : [];
               const hasFile = Boolean(resolvedFiles.length > 0 || doc?.dataUrl || doc?.name || doc?.fileUrl);
@@ -2499,6 +2515,66 @@ export function Documents() {
                 </div>
               );
             })}
+
+            {totalDocPages > 1 && (
+              <div className="px-4 py-3 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500 no-print">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <span>
+                    Showing{' '}
+                    <strong className="text-slate-800">{(safeDocPage - 1) * docPerPage + 1}</strong> to{' '}
+                    <strong className="text-slate-800">
+                      {Math.min(safeDocPage * docPerPage, filteredDocRequirements.length)}
+                    </strong>{' '}
+                    of <strong className="text-slate-800">{filteredDocRequirements.length}</strong> documents
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span>Per page:</span>
+                    <select
+                      value={docPerPage}
+                      onChange={(e) => setDocPerPage(Number(e.target.value))}
+                      className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                    >
+                      <option value={10}>10</option>
+                      <option value={20}>20</option>
+                      <option value={50}>50</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setDocPage((p) => Math.max(1, Math.min(p, totalDocPages) - 1))}
+                    disabled={safeDocPage <= 1}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <ChevronLeft size={14} /> Prev
+                  </button>
+                  {getPaginationWindow(safeDocPage, totalDocPages, 7).map((pageNum) => (
+                    <button
+                      key={pageNum}
+                      type="button"
+                      onClick={() => setDocPage(pageNum)}
+                      className={`min-w-[30px] h-7 px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                        pageNum === safeDocPage
+                          ? 'bg-blue-600 text-white shadow-2xs'
+                          : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {pageNum}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setDocPage((p) => Math.min(totalDocPages, Math.min(p, totalDocPages) + 1))}
+                    disabled={safeDocPage >= totalDocPages}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    Next <ChevronRight size={14} />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
