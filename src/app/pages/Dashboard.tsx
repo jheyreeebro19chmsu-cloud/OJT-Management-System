@@ -2571,7 +2571,7 @@ export function Dashboard() {
             return (
               <Link
                 to="/app/time-record"
-                className={`group relative block overflow-hidden rounded-3xl p-5 sm:p-6 text-white shadow-xl ring-4 active:scale-[0.99] transition-all duration-200 ${
+                className={`group relative isolate block overflow-hidden rounded-3xl p-5 sm:p-6 text-white shadow-xl ring-4 active:scale-[0.99] transition-all duration-200 ${
                   isLate
                     ? 'bg-gradient-to-r from-amber-600 via-orange-600 to-amber-700 hover:from-amber-700 hover:to-orange-800 shadow-amber-500/25 ring-amber-500/20'
                     : isOut
