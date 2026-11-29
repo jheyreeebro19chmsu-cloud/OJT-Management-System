@@ -17,9 +17,11 @@ import {
   User,
   GraduationCap,
   Download,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
 import { useApp } from '../../store/AppContext';
@@ -27,6 +29,7 @@ import { CHMSUEvaluationSheet } from '../../components/CHMSUEvaluationSheet';
 import { TraineeSearchDropdown } from '../../components/TraineeSearchDropdown';
 import { CHMSU_EVALUATION_CATEGORIES, Employee, Evaluation, HostFeedback } from '../../types';
 import { getPhotoUrl } from '../../services/config';
+import { getPaginationWindow } from '../../utils/pagination';
 
 const STATUS_BADGES: Record<string, { bg: string; text: string; border: string }> = {
   submitted: { bg: 'bg-amber-50 text-amber-700', border: 'border-amber-200/60', text: 'Needs Review' },
@@ -86,6 +89,17 @@ export function AdminHostFeedback() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedItemForView, setSelectedItemForView] = useState<UnifiedFeedbackItem | null>(null);
+  const [feedbackPage, setFeedbackPage] = useState(1);
+  const [feedbackPerPage, setFeedbackPerPage] = useState(10);
+
+  const employeeLookupMap = useMemo(() => {
+    const map = new Map<string, Employee>();
+    employees.forEach((e) => {
+      if (e.id) map.set(e.id, e);
+      if (e.employeeId && !map.has(e.employeeId)) map.set(e.employeeId, e);
+    });
+    return map;
+  }, [employees]);
 
   // Helper to ensure supervisor strictly matches the official HTE supervisors: Jhey Ree (Printing Services) & Jhey Ree C Ebro (Concentrix)
   const getOfficialSupervisorName = (company?: string, rawSupervisor?: string, emp?: Employee | null): string => {
@@ -227,7 +241,7 @@ export function AdminHostFeedback() {
     const tokens = trimmedQuery ? trimmedQuery.split(/\s+/).filter(Boolean) : [];
 
     return unifiedItems.filter((item) => {
-      const trainee = employees.find((e) => e.id === item.employeeId || e.employeeId === item.employeeId);
+      const trainee = employeeLookupMap.get(item.employeeId);
       if (selectedAcademicYear !== 'all') {
         const itemYear = item.academicYear || trainee?.academicYear || settings.activeAcademicYear;
         if (itemYear && itemYear !== selectedAcademicYear) return false;
@@ -253,7 +267,18 @@ export function AdminHostFeedback() {
 
       return true;
     });
-  }, [unifiedItems, employeeFilter, statusFilter, selectedAcademicYear, searchQuery, employees, settings.activeAcademicYear]);
+  }, [unifiedItems, employeeFilter, statusFilter, selectedAcademicYear, searchQuery, employeeLookupMap, settings.activeAcademicYear]);
+
+  useEffect(() => {
+    setFeedbackPage(1);
+  }, [selectedAcademicYear, employeeFilter, statusFilter, searchQuery, feedbackPerPage]);
+
+  const totalFeedbackPages = Math.max(1, Math.ceil(filtered.length / feedbackPerPage));
+  const safeFeedbackPage = Math.min(feedbackPage, totalFeedbackPages);
+  const paginatedFeedback = useMemo(() => {
+    const start = (safeFeedbackPage - 1) * feedbackPerPage;
+    return filtered.slice(start, start + feedbackPerPage);
+  }, [filtered, safeFeedbackPage, feedbackPerPage]);
 
   // Dynamic KPI summary calculations
   const summary = useMemo(() => {
@@ -267,7 +292,7 @@ export function AdminHostFeedback() {
     };
   }, [unifiedItems]);
 
-  const getTrainee = (id: string) => employees.find((e) => e.id === id || e.employeeId === id);
+  const getTrainee = (id: string) => employeeLookupMap.get(id);
 
   const handleMarkReviewed = (item: UnifiedFeedbackItem) => {
     if (item.feedbackRef) {
@@ -560,7 +585,7 @@ export function AdminHostFeedback() {
               )}
             </motion.div>
           ) : (
-            filtered.map((item) => {
+            paginatedFeedback.map((item) => {
               const badge = STATUS_BADGES[item.status] || STATUS_BADGES.submitted;
               const trainee = getTrainee(item.employeeId);
               const initials = trainee?.name
@@ -727,6 +752,71 @@ export function AdminHostFeedback() {
             })
           )}
         </AnimatePresence>
+
+        {filtered.length > 0 && (
+          <div className="bg-white rounded-2xl border border-slate-200/80 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs text-xs text-slate-500 no-print">
+            <div className="flex items-center gap-3 flex-wrap">
+              <span>
+                Showing{' '}
+                <strong className="text-slate-800">
+                  {(safeFeedbackPage - 1) * feedbackPerPage + 1}
+                </strong>{' '}
+                to{' '}
+                <strong className="text-slate-800">
+                  {Math.min(safeFeedbackPage * feedbackPerPage, filtered.length)}
+                </strong>{' '}
+                of <strong className="text-slate-800">{filtered.length}</strong> submissions
+              </span>
+              <div className="flex items-center gap-1.5">
+                <span>Per page:</span>
+                <select
+                  value={feedbackPerPage}
+                  onChange={(e) => setFeedbackPerPage(Number(e.target.value))}
+                  className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                >
+                  <option value={10}>10</option>
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                </select>
+              </div>
+            </div>
+
+            {totalFeedbackPages > 1 && (
+              <div className="flex items-center gap-1 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setFeedbackPage((p) => Math.max(1, Math.min(p, totalFeedbackPages) - 1))}
+                  disabled={safeFeedbackPage <= 1}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <ChevronLeft size={14} /> Prev
+                </button>
+                {getPaginationWindow(safeFeedbackPage, totalFeedbackPages, 7).map((pageNum) => (
+                  <button
+                    key={pageNum}
+                    type="button"
+                    onClick={() => setFeedbackPage(pageNum)}
+                    className={`min-w-[32px] h-8 px-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                      pageNum === safeFeedbackPage
+                        ? 'bg-emerald-700 text-white shadow-xs'
+                        : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {pageNum}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setFeedbackPage((p) => Math.min(totalFeedbackPages, Math.min(p, totalFeedbackPages) + 1))}
+                  disabled={safeFeedbackPage >= totalFeedbackPages}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  Next <ChevronRight size={14} />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

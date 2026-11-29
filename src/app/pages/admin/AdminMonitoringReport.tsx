@@ -31,8 +31,11 @@ import {
   ExternalLink,
   Paperclip,
   FolderOpen,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { getPaginationWindow } from '../../utils/pagination';
 
 export const REPORT_MONTHS = [
   'January',
@@ -216,6 +219,10 @@ export function AdminMonitoringReport() {
   // Review Remarks state
   const [reviewingSubmissionKey, setReviewingSubmissionKey] = useState<string | null>(null);
   const [remarksInput, setRemarksInput] = useState('');
+  const [reportPage, setReportPage] = useState(1);
+  const [reportPerPage, setReportPerPage] = useState(6);
+  const [subPageByReport, setSubPageByReport] = useState<Record<string, number>>({});
+  const submissionsPerCardPage = 6;
 
   // Counts
   const counts = useMemo(() => {
@@ -287,6 +294,10 @@ export function AdminMonitoringReport() {
       return true;
     });
   }, [monitoringReports, selectedCategory, searchQuery, selectedWeeklyMonth, selectedWeeklyWeek]);
+
+  useEffect(() => {
+    setReportPage(1);
+  }, [selectedCategory, searchQuery, selectedWeeklyMonth, selectedWeeklyWeek, reportPerPage]);
 
   const handleOpenAddModal = (defaultCat?: MonitoringReportCategory) => {
     const cat = defaultCat || (selectedCategory !== 'all' ? selectedCategory : 'midterm');
@@ -817,9 +828,15 @@ export function AdminMonitoringReport() {
             </button>
           </div>
         </div>
-      ) : (
+      ) : (() => {
+        const totalReportPages = Math.max(1, Math.ceil(filteredReports.length / reportPerPage));
+        const safeReportPage = Math.min(reportPage, totalReportPages);
+        const startReportIdx = (safeReportPage - 1) * reportPerPage;
+        const paginatedReports = filteredReports.slice(startReportIdx, startReportIdx + reportPerPage);
+
+        return (
         <div className="space-y-5">
-          {filteredReports.map((report) => {
+          {paginatedReports.map((report) => {
             const cat = getReportCategory(report);
             const meta = CATEGORY_META[cat];
             const instructorFiles = report.instructorFiles || [];
@@ -1006,9 +1023,16 @@ export function AdminMonitoringReport() {
                       <div className="p-4 rounded-xl bg-blue-50/40 border border-dashed border-blue-200 text-xs text-blue-700">
                         Waiting for Trainees to submit or attach their {meta.label} file(s).
                       </div>
-                    ) : (
-                      <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
-                        {submissions.map((sub) => {
+                    ) : (() => {
+                      const totalSubPages = Math.max(1, Math.ceil(submissions.length / submissionsPerCardPage));
+                      const safeSubPage = Math.min(subPageByReport[report.id] || 1, totalSubPages);
+                      const subStartIdx = (safeSubPage - 1) * submissionsPerCardPage;
+                      const visibleSubmissions = submissions.slice(subStartIdx, subStartIdx + submissionsPerCardPage);
+
+                      return (
+                      <div className="space-y-3">
+                        <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
+                          {visibleSubmissions.map((sub) => {
                           const reviewKey = `${report.id}_${sub.id}`;
                           const isReviewing = reviewingSubmissionKey === reviewKey;
 
@@ -1181,15 +1205,126 @@ export function AdminMonitoringReport() {
                             </div>
                           );
                         })}
+                        </div>
+
+                        {totalSubPages > 1 && (
+                          <div className="pt-2 border-t border-blue-100 flex items-center justify-between gap-2 text-[11px] text-gray-500 no-print">
+                            <span>
+                              Showing <strong className="text-gray-800">{subStartIdx + 1}</strong>–
+                              <strong className="text-gray-800">
+                                {Math.min(subStartIdx + submissionsPerCardPage, submissions.length)}
+                              </strong>{' '}
+                              of <strong className="text-gray-800">{submissions.length}</strong> submissions
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSubPageByReport((prev) => ({
+                                    ...prev,
+                                    [report.id]: Math.max(1, safeSubPage - 1),
+                                  }))
+                                }
+                                disabled={safeSubPage <= 1}
+                                className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border border-gray-200 bg-white font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-40 cursor-pointer"
+                              >
+                                <ChevronLeft className="w-3.5 h-3.5" /> Prev
+                              </button>
+                              <span className="px-1.5 font-semibold text-gray-700">
+                                {safeSubPage} / {totalSubPages}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSubPageByReport((prev) => ({
+                                    ...prev,
+                                    [report.id]: Math.min(totalSubPages, safeSubPage + 1),
+                                  }))
+                                }
+                                disabled={safeSubPage >= totalSubPages}
+                                className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border border-gray-200 bg-white font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-40 cursor-pointer"
+                              >
+                                Next <ChevronRight className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 </div>
               </div>
             );
           })}
+
+          {filteredReports.length > 0 && (
+            <div className="bg-white rounded-2xl border border-gray-200 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs text-xs text-gray-500 no-print">
+              <div className="flex items-center gap-3 flex-wrap">
+                <span>
+                  Showing{' '}
+                  <strong className="text-gray-800">{startReportIdx + 1}</strong> to{' '}
+                  <strong className="text-gray-800">
+                    {Math.min(startReportIdx + reportPerPage, filteredReports.length)}
+                  </strong>{' '}
+                  of <strong className="text-gray-800">{filteredReports.length}</strong> monitoring reports
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <span>Per page:</span>
+                  <select
+                    value={reportPerPage}
+                    onChange={(e) => {
+                      setReportPerPage(Number(e.target.value));
+                      setReportPage(1);
+                    }}
+                    className="px-2 py-1 rounded-lg border border-gray-200 bg-gray-50 text-xs font-bold text-gray-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                  >
+                    <option value={6}>6</option>
+                    <option value={12}>12</option>
+                    <option value={24}>24</option>
+                  </select>
+                </div>
+              </div>
+
+              {totalReportPages > 1 && (
+                <div className="flex items-center gap-1 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setReportPage((p) => Math.max(1, Math.min(p, totalReportPages) - 1))}
+                    disabled={safeReportPage <= 1}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-gray-200 bg-white text-xs font-bold text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" /> Prev
+                  </button>
+                  {getPaginationWindow(safeReportPage, totalReportPages, 7).map((pageNum) => (
+                    <button
+                      key={pageNum}
+                      type="button"
+                      onClick={() => setReportPage(pageNum)}
+                      className={`min-w-[32px] h-8 px-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                        pageNum === safeReportPage
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'bg-white border border-gray-200 text-gray-600 hover:bg-gray-50'
+                      }`}
+                    >
+                      {pageNum}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setReportPage((p) => Math.min(totalReportPages, Math.min(p, totalReportPages) + 1))}
+                    disabled={safeReportPage >= totalReportPages}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-gray-200 bg-white text-xs font-bold text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    Next <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
-      )}
+        );
+      })()}
 
       {/* Modal: Add Monitoring Report File */}
       {showAddModal && (

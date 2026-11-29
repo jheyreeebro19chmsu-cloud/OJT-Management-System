@@ -22,6 +22,8 @@ import {
   Printer,
   Camera,
   Loader2,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import React, { useState, useEffect, useMemo } from 'react';
@@ -36,6 +38,7 @@ import { Announcement, TraineeDocumentFile } from '../../types';
 import { AnnouncementAttachmentView } from '../../components/AnnouncementAttachmentView';
 import { formatFileSize } from '../../utils/attachmentHelper';
 import { sortAnnouncements } from '../../utils/announcementHelper';
+import { getPaginationWindow } from '../../utils/pagination';
 
 const inflightAdminAnnUploads = new Map<string, Promise<{ fileUrl: string; dataUrl: string }>>();
 
@@ -199,6 +202,10 @@ export function AdminAnnouncements() {
   const [timePeriod, setTimePeriod] = useState<'all' | 'morning' | 'afternoon' | 'evening'>('all');
   const [filterTime, setFilterTime] = useState('');
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
+  const [annPage, setAnnPage] = useState(1);
+  const [annPerPage, setAnnPerPage] = useState(8);
+  const [subModalPage, setSubModalPage] = useState(1);
+  const subModalPerPage = 10;
 
   // Inline Date & Time adjustment state
   const [editingDateTimeId, setEditingDateTimeId] = useState<string | null>(null);
@@ -536,6 +543,37 @@ export function AdminAnnouncements() {
     return sortAnnouncements(filteredAnnouncements, sortOrder);
   }, [filteredAnnouncements, sortOrder]);
 
+  useEffect(() => {
+    setAnnPage(1);
+  }, [
+    selectedAcademicYear,
+    searchQuery,
+    sourceFilter,
+    typeFilter,
+    datePreset,
+    filterDate,
+    timePeriod,
+    filterTime,
+    sortOrder,
+    annPerPage,
+  ]);
+
+  useEffect(() => {
+    setSubModalPage(1);
+  }, [showSubmissionsId]);
+
+  const totalAnnPages = Math.max(1, Math.ceil(sorted.length / annPerPage));
+  const safeAnnPage = Math.min(annPage, totalAnnPages);
+  const paginatedAnnouncements = useMemo(() => {
+    const start = (safeAnnPage - 1) * annPerPage;
+    return sorted.slice(start, start + annPerPage);
+  }, [sorted, safeAnnPage, annPerPage]);
+
+  const activeSubmittableEmployees = useMemo(
+    () => employees.filter((e) => e.active && e.position !== 'OJT Instructor'),
+    [employees]
+  );
+
   const isExpired = (ann: Announcement) => {
     if (!ann.expiresAt) return false;
     return new Date(ann.expiresAt) < new Date();
@@ -822,7 +860,7 @@ export function AdminAnnouncements() {
         </div>
       ) : (
         <div className="space-y-3">
-          {sorted.map((ann, idx) => {
+          {paginatedAnnouncements.map((ann, idx) => {
             const c = TYPE_CONFIG[ann.type];
             const expired = isExpired(ann);
             return (
@@ -946,33 +984,39 @@ export function AdminAnnouncements() {
                           </button>
                         </div>
                       )}
-                      {ann.requiresSubmission && (
-                        <div className="mt-2 grid grid-cols-3 gap-2 text-xs">
-                          {(['passed', 'missed', 'pending'] as const).map((st) => {
-                            const list = employees
-                              .filter((e) => e.active && e.position !== 'OJT Instructor')
-                              .filter((e) => {
-                                const status = getAnnouncementSubmissionStatus(ann, e.id);
-                                return status === st;
-                              });
-                            const label = st === 'passed' ? 'Turned In' : st === 'missed' ? 'Missing' : 'Pending';
-                            const color = st === 'passed' ? 'text-green-700 bg-green-50' : st === 'missed' ? 'text-red-700 bg-red-50' : 'text-amber-700 bg-amber-50';
-                            return (
-                              <div key={st} className={`rounded-lg border border-gray-100 p-2 ${color}`}>
-                                <p className="font-bold capitalize">{label}</p>
-                                <p className="opacity-80">{list.length} employee(s)</p>
-                              </div>
-                            );
-                          })}
-                          <button
-                            onClick={() => setShowSubmissionsId(ann.id)}
-                            className="col-span-3 mt-1 flex items-center justify-center gap-1.5 py-2 rounded-xl bg-purple-50 text-purple-700 text-xs font-bold border border-purple-100 hover:bg-purple-100 transition-colors no-print"
-                          >
-                            <Eye size={14} />
-                            View Submissions
-                          </button>
-                        </div>
-                      )}
+                      {ann.requiresSubmission && (() => {
+                        let passedCount = 0;
+                        let missedCount = 0;
+                        let pendingCount = 0;
+                        activeSubmittableEmployees.forEach((e) => {
+                          const st = getAnnouncementSubmissionStatus(ann, e.id);
+                          if (st === 'passed') passedCount++;
+                          else if (st === 'missed') missedCount++;
+                          else pendingCount++;
+                        });
+                        const countMap = { passed: passedCount, missed: missedCount, pending: pendingCount };
+                        return (
+                          <div className="mt-2 grid grid-cols-3 gap-2 text-xs">
+                            {(['passed', 'missed', 'pending'] as const).map((st) => {
+                              const label = st === 'passed' ? 'Turned In' : st === 'missed' ? 'Missing' : 'Pending';
+                              const color = st === 'passed' ? 'text-green-700 bg-green-50' : st === 'missed' ? 'text-red-700 bg-red-50' : 'text-amber-700 bg-amber-50';
+                              return (
+                                <div key={st} className={`rounded-lg border border-gray-100 p-2 ${color}`}>
+                                  <p className="font-bold capitalize">{label}</p>
+                                  <p className="opacity-80">{countMap[st]} employee(s)</p>
+                                </div>
+                              );
+                            })}
+                            <button
+                              onClick={() => setShowSubmissionsId(ann.id)}
+                              className="col-span-3 mt-1 flex items-center justify-center gap-1.5 py-2 rounded-xl bg-purple-50 text-purple-700 text-xs font-bold border border-purple-100 hover:bg-purple-100 transition-colors no-print"
+                            >
+                              <Eye size={14} />
+                              View Submissions
+                            </button>
+                          </div>
+                        );
+                      })()}
 
                       {/* Discussion Comments Thread */}
                       <div className="mt-3 pt-3 border-t border-gray-100 no-print">
@@ -1073,6 +1117,71 @@ export function AdminAnnouncements() {
               </motion.div>
             );
           })}
+
+          {sorted.length > 0 && (
+            <div className="bg-white rounded-2xl border border-gray-200 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs text-xs text-gray-500 no-print">
+              <div className="flex items-center gap-3 flex-wrap">
+                <span>
+                  Showing{' '}
+                  <strong className="text-gray-800">
+                    {(safeAnnPage - 1) * annPerPage + 1}
+                  </strong>{' '}
+                  to{' '}
+                  <strong className="text-gray-800">
+                    {Math.min(safeAnnPage * annPerPage, sorted.length)}
+                  </strong>{' '}
+                  of <strong className="text-gray-800">{sorted.length}</strong> notices
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <span>Per page:</span>
+                  <select
+                    value={annPerPage}
+                    onChange={(e) => setAnnPerPage(Number(e.target.value))}
+                    className="px-2 py-1 rounded-lg border border-gray-200 bg-gray-50 text-xs font-bold text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                  >
+                    <option value={8}>8</option>
+                    <option value={16}>16</option>
+                    <option value={32}>32</option>
+                  </select>
+                </div>
+              </div>
+
+              {totalAnnPages > 1 && (
+                <div className="flex items-center gap-1 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setAnnPage((p) => Math.max(1, Math.min(p, totalAnnPages) - 1))}
+                    disabled={safeAnnPage <= 1}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-gray-200 bg-white text-xs font-bold text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <ChevronLeft size={14} /> Prev
+                  </button>
+                  {getPaginationWindow(safeAnnPage, totalAnnPages, 7).map((pageNum) => (
+                    <button
+                      key={pageNum}
+                      type="button"
+                      onClick={() => setAnnPage(pageNum)}
+                      className={`min-w-[32px] h-8 px-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                        pageNum === safeAnnPage
+                          ? 'bg-blue-700 text-white shadow-2xs'
+                          : 'bg-white border border-gray-200 text-gray-600 hover:bg-gray-50'
+                      }`}
+                    >
+                      {pageNum}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setAnnPage((p) => Math.min(totalAnnPages, Math.min(p, totalAnnPages) + 1))}
+                    disabled={safeAnnPage >= totalAnnPages}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-gray-200 bg-white text-xs font-bold text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    Next <ChevronRight size={14} />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1437,40 +1546,97 @@ export function AdminAnnouncements() {
               </div>
 
               <div className="p-5 overflow-y-auto flex-1 space-y-4">
-                {employees
-                  .filter((e) => e.active && e.position !== 'OJT Instructor')
-                  .map((emp) => {
-                    const sub = getAnnouncementSubmission(showSubmissionsId, emp.id);
-                    if (!sub) return null;
+                {(() => {
+                  const modalSubmissions = activeSubmittableEmployees
+                    .map((emp) => {
+                      const sub = getAnnouncementSubmission(showSubmissionsId, emp.id);
+                      return sub ? { emp, sub } : null;
+                    })
+                    .filter(Boolean) as Array<{ emp: (typeof activeSubmittableEmployees)[number]; sub: NonNullable<ReturnType<typeof getAnnouncementSubmission>> }>;
+
+                  if (modalSubmissions.length === 0) {
                     return (
-                      <div key={emp.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-100 space-y-2">
-                        <div className="flex items-start justify-between gap-4">
-                          <div className="flex-1">
-                            <p className="font-bold text-gray-800 text-sm">{emp.name}</p>
-                            <p className="text-xs text-gray-400 mb-2">{new Date(sub.submittedAt).toLocaleString()}</p>
-                            <p className="text-sm text-gray-700 bg-white p-3 rounded-xl border border-slate-200">
-                              {sub.message}
-                            </p>
-                          </div>
-                        </div>
-                        {(sub.photo || (sub.files && sub.files.length > 0)) && (
-                          <AnnouncementAttachmentView
-                            photo={sub.photo}
-                            files={sub.files}
-                            allowDownload={true}
-                          />
-                        )}
+                      <div className="text-center py-10 text-gray-400">
+                        <Clock size={40} className="mx-auto mb-2 opacity-20" />
+                        <p>No submissions found for this task yet.</p>
                       </div>
                     );
-                  })}
-                {employees
-                  .filter((e) => e.active && e.position !== 'OJT Instructor')
-                  .every((emp) => !getAnnouncementSubmission(showSubmissionsId, emp.id)) && (
-                  <div className="text-center py-10 text-gray-400">
-                    <Clock size={40} className="mx-auto mb-2 opacity-20" />
-                    <p>No submissions found for this task yet.</p>
-                  </div>
-                )}
+                  }
+
+                  const totalSubModalPages = Math.max(1, Math.ceil(modalSubmissions.length / subModalPerPage));
+                  const safeSubModalPage = Math.min(subModalPage, totalSubModalPages);
+                  const startIdx = (safeSubModalPage - 1) * subModalPerPage;
+                  const visibleModalSubmissions = modalSubmissions.slice(startIdx, startIdx + subModalPerPage);
+
+                  return (
+                    <>
+                      {visibleModalSubmissions.map(({ emp, sub }) => (
+                        <div key={emp.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-100 space-y-2">
+                          <div className="flex items-start justify-between gap-4">
+                            <div className="flex-1">
+                              <p className="font-bold text-gray-800 text-sm">{emp.name}</p>
+                              <p className="text-xs text-gray-400 mb-2">{new Date(sub.submittedAt).toLocaleString()}</p>
+                              <p className="text-sm text-gray-700 bg-white p-3 rounded-xl border border-slate-200">
+                                {sub.message}
+                              </p>
+                            </div>
+                          </div>
+                          {(sub.photo || (sub.files && sub.files.length > 0)) && (
+                            <AnnouncementAttachmentView
+                              photo={sub.photo}
+                              files={sub.files}
+                              allowDownload={true}
+                            />
+                          )}
+                        </div>
+                      ))}
+
+                      {totalSubModalPages > 1 && (
+                        <div className="pt-3 border-t border-gray-100 flex items-center justify-between gap-2 flex-wrap text-xs text-gray-500 no-print">
+                          <span>
+                            Showing <strong className="text-gray-800">{startIdx + 1}</strong>–
+                            <strong className="text-gray-800">
+                              {Math.min(startIdx + subModalPerPage, modalSubmissions.length)}
+                            </strong>{' '}
+                            of <strong className="text-gray-800">{modalSubmissions.length}</strong> submissions
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setSubModalPage((p) => Math.max(1, Math.min(p, totalSubModalPages) - 1))}
+                              disabled={safeSubModalPage <= 1}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-gray-200 bg-white font-bold text-gray-600 hover:bg-gray-50 disabled:opacity-40 cursor-pointer"
+                            >
+                              <ChevronLeft size={13} /> Prev
+                            </button>
+                            {getPaginationWindow(safeSubModalPage, totalSubModalPages, 5).map((pageNum) => (
+                              <button
+                                key={pageNum}
+                                type="button"
+                                onClick={() => setSubModalPage(pageNum)}
+                                className={`min-w-[28px] h-7 px-2 rounded-lg text-xs font-bold cursor-pointer ${
+                                  pageNum === safeSubModalPage
+                                    ? 'bg-purple-700 text-white'
+                                    : 'bg-white border border-gray-200 text-gray-600 hover:bg-gray-50'
+                                }`}
+                              >
+                                {pageNum}
+                              </button>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() => setSubModalPage((p) => Math.min(totalSubModalPages, Math.min(p, totalSubModalPages) + 1))}
+                              disabled={safeSubModalPage >= totalSubModalPages}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-gray-200 bg-white font-bold text-gray-600 hover:bg-gray-50 disabled:opacity-40 cursor-pointer"
+                            >
+                              Next <ChevronRight size={13} />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             </motion.div>
           </motion.div>

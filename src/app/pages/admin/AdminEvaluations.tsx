@@ -1,4 +1,4 @@
-import { Star, Users, X, Save, ChevronRight, Award, Clock, Check, Edit2, Trash2, AlertCircle, Printer, FileText, Building, GraduationCap, Calendar, CheckCircle2, Download, RefreshCw, Search, Filter } from 'lucide-react';
+import { Star, Users, X, Save, ChevronLeft, ChevronRight, Award, Clock, Check, Edit2, Trash2, AlertCircle, Printer, FileText, Building, GraduationCap, Calendar, CheckCircle2, Download, RefreshCw, Search, Filter } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import React, { useState, useMemo, useEffect } from 'react';
 import { toast } from 'sonner';
@@ -9,6 +9,7 @@ import { CHMSUEvaluationSheet } from '../../components/CHMSUEvaluationSheet';
 import { getPhotoUrl } from '../../services/config';
 import { formatHoursAndMinutes } from './AdminEmployees';
 import { isInvalidHteCompany } from '../../utils/hteLocation';
+import { getPaginationWindow } from '../../utils/pagination';
 
 const GRADE_CONFIG: Record<Evaluation['grade'], { color: string; bg: string; border: string; min: number; label: string }> = {
   Excellent: { color: 'text-emerald-700', bg: 'bg-emerald-50', border: 'border-emerald-200', min: 90, label: 'Excellent / Outstanding (90-100%)' },
@@ -67,6 +68,8 @@ export function AdminEvaluations() {
   const [editEvalId, setEditEvalId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'list' | 'form' | 'view'>('list');
   const [isSyncing, setIsSyncing] = useState(false);
+  const [evalPage, setEvalPage] = useState(1);
+  const [evalPerPage, setEvalPerPage] = useState(10);
 
   // Sync on mount and periodically while visible
   useEffect(() => {
@@ -91,9 +94,20 @@ export function AdminEvaluations() {
     }
   };
 
+  const evaluationLookupMap = useMemo(() => {
+    const map = new Map<string, Evaluation>();
+    evaluations.forEach((e) => {
+      if (e.employeeId && !map.has(e.employeeId)) {
+        map.set(e.employeeId, e);
+      }
+    });
+    return map;
+  }, [evaluations]);
+
   const getEmployeeEvaluation = (emp: Employee) => {
-    return evaluations.find(
-      (e) => e.employeeId === emp.id || (emp.employeeId && e.employeeId === emp.employeeId)
+    return (
+      evaluationLookupMap.get(emp.id) ||
+      (emp.employeeId ? evaluationLookupMap.get(emp.employeeId) : undefined)
     );
   };
 
@@ -180,6 +194,17 @@ export function AdminEvaluations() {
       );
     });
   }, [baseActiveEmployees, selectedHte, searchQuery]);
+
+  useEffect(() => {
+    setEvalPage(1);
+  }, [selectedAcademicYear, selectedHte, searchQuery, evalPerPage]);
+
+  const totalEvalPages = Math.max(1, Math.ceil(filteredEmployees.length / evalPerPage));
+  const safeEvalPage = Math.min(evalPage, totalEvalPages);
+  const paginatedEmployees = useMemo(() => {
+    const start = (safeEvalPage - 1) * evalPerPage;
+    return filteredEmployees.slice(start, start + evalPerPage);
+  }, [filteredEmployees, safeEvalPage, evalPerPage]);
 
   const categoryStats = useMemo(() => {
     const stats: Record<string, number> = { workHabits: 4, workSkills: 4, socialSkills: 4 };
@@ -419,24 +444,71 @@ export function AdminEvaluations() {
     }
   };
 
-  const getEmpStats = (empId: string) => {
-    const targetEmp = employees.find((e) => e.id === empId || e.employeeId === empId);
-    const validIds = new Set<string>();
-    if (empId) validIds.add(empId);
-    if (targetEmp?.id) validIds.add(targetEmp.id);
-    if (targetEmp?.employeeId) validIds.add(targetEmp.employeeId);
-    if (targetEmp?.email) validIds.add(targetEmp.email.toLowerCase());
+  const empStatsMap = useMemo(() => {
+    const byId = new Map<string, typeof timeRecords>();
+    const byName = new Map<string, typeof timeRecords>();
 
-    const recs = timeRecords.filter(
-      (r) =>
-        validIds.has(r.employeeId) ||
-        (r.employeeId && validIds.has(r.employeeId.toLowerCase())) ||
-        (targetEmp?.name && (r as any).employeeName === targetEmp.name)
-    );
-    const totalHours = Math.round(recs.reduce((s, r) => s + (Number(r.totalHours) || 0), 0) * 10) / 10;
-    const present = recs.filter((r) => r.status === 'present' || r.status === 'overtime').length;
-    const late = recs.filter((r) => r.status === 'late').length;
-    return { totalHours, present, late, totalDays: recs.length };
+    const pushRec = (map: Map<string, typeof timeRecords>, key: string | undefined, rec: (typeof timeRecords)[number]) => {
+      if (!key) return;
+      const list = map.get(key);
+      if (list) list.push(rec);
+      else map.set(key, [rec]);
+    };
+
+    timeRecords.forEach((r) => {
+      if (r.employeeId) {
+        pushRec(byId, r.employeeId, r);
+        const lower = r.employeeId.toLowerCase();
+        if (lower !== r.employeeId) pushRec(byId, lower, r);
+      }
+      const empName = (r as any).employeeName;
+      if (empName) pushRec(byName, empName, r);
+    });
+
+    const statsMap = new Map<string, { totalHours: number; present: number; late: number; totalDays: number }>();
+    employees.forEach((targetEmp) => {
+      const matched = new Set<(typeof timeRecords)[number]>();
+      const candidateKeys = [
+        targetEmp.id,
+        targetEmp.id?.toLowerCase(),
+        targetEmp.employeeId,
+        targetEmp.employeeId?.toLowerCase(),
+        targetEmp.email?.toLowerCase(),
+      ].filter(Boolean) as string[];
+
+      candidateKeys.forEach((k) => {
+        byId.get(k)?.forEach((rec) => matched.add(rec));
+      });
+      if (targetEmp.name) {
+        byName.get(targetEmp.name)?.forEach((rec) => matched.add(rec));
+      }
+
+      let hoursSum = 0;
+      let present = 0;
+      let late = 0;
+      matched.forEach((r) => {
+        hoursSum += Number(r.totalHours) || 0;
+        if (r.status === 'present' || r.status === 'overtime') present++;
+        else if (r.status === 'late') late++;
+      });
+
+      const stats = {
+        totalHours: Math.round(hoursSum * 10) / 10,
+        present,
+        late,
+        totalDays: matched.size,
+      };
+      if (targetEmp.id) statsMap.set(targetEmp.id, stats);
+      if (targetEmp.employeeId && !statsMap.has(targetEmp.employeeId)) {
+        statsMap.set(targetEmp.employeeId, stats);
+      }
+    });
+
+    return statsMap;
+  }, [employees, timeRecords]);
+
+  const getEmpStats = (empId: string) => {
+    return empStatsMap.get(empId) || { totalHours: 0, present: 0, late: 0, totalDays: 0 };
   };
 
   // ── Evaluation Form Screen (Create / Edit) ───────────────────────────
@@ -688,7 +760,8 @@ export function AdminEvaluations() {
             )}
           </div>
         ) : (
-          filteredEmployees.map((emp) => {
+          <>
+          {paginatedEmployees.map((emp) => {
           const ev = getEmployeeEvaluation(emp);
           const stats = getEmpStats(emp.id);
           const progress = Math.min((stats.totalHours / emp.requiredHours) * 100, 100);
@@ -880,7 +953,74 @@ export function AdminEvaluations() {
               </div>
             </motion.div>
           );
-        }))}
+        })}
+
+          {filteredEmployees.length > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs no-print">
+              <div className="flex items-center gap-3 flex-wrap text-xs text-slate-500">
+                <span>
+                  Showing{' '}
+                  <strong className="text-slate-800">
+                    {(safeEvalPage - 1) * evalPerPage + 1}
+                  </strong>{' '}
+                  to{' '}
+                  <strong className="text-slate-800">
+                    {Math.min(safeEvalPage * evalPerPage, filteredEmployees.length)}
+                  </strong>{' '}
+                  of <strong className="text-slate-800">{filteredEmployees.length}</strong> trainees
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <span>Per page:</span>
+                  <select
+                    value={evalPerPage}
+                    onChange={(e) => setEvalPerPage(Number(e.target.value))}
+                    className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                  >
+                    <option value={10}>10</option>
+                    <option value={20}>20</option>
+                    <option value={50}>50</option>
+                  </select>
+                </div>
+              </div>
+
+              {totalEvalPages > 1 && (
+                <div className="flex items-center gap-1 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setEvalPage((p) => Math.max(1, Math.min(p, totalEvalPages) - 1))}
+                    disabled={safeEvalPage <= 1}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <ChevronLeft size={14} /> Prev
+                  </button>
+                  {getPaginationWindow(safeEvalPage, totalEvalPages, 7).map((pageNum) => (
+                    <button
+                      key={pageNum}
+                      type="button"
+                      onClick={() => setEvalPage(pageNum)}
+                      className={`min-w-[32px] h-8 px-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                        pageNum === safeEvalPage
+                          ? 'bg-blue-700 text-white shadow-xs'
+                          : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {pageNum}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setEvalPage((p) => Math.min(totalEvalPages, Math.min(p, totalEvalPages) + 1))}
+                    disabled={safeEvalPage >= totalEvalPages}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    Next <ChevronRight size={14} />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          </>
+        )}
       </div>
     </div>
   );

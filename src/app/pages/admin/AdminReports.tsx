@@ -282,6 +282,10 @@ export function AdminReports() {
   const [evalSearch, setEvalSearch] = useState('');
   const [evalCompanyFilter, setEvalCompanyFilter] = useState('all');
   const [evalGradeFilter, setEvalGradeFilter] = useState('all');
+  const [evalReportPage, setEvalReportPage] = useState(1);
+  const [evalReportPerPage, setEvalReportPerPage] = useState(10);
+  const [detailedPage, setDetailedPage] = useState(1);
+  const [detailedPerPage, setDetailedPerPage] = useState(15);
   const [selectedEvalModal, setSelectedEvalModal] = useState<{ emp: Employee; eval?: Evaluation } | null>(null);
   const [officialSheetModal, setOfficialSheetModal] = useState<{ emp: Employee; eval?: Evaluation } | null>(null);
 
@@ -614,6 +618,36 @@ export function AdminReports() {
     return list.slice().sort((a, b) => b.date.localeCompare(a.date));
   }, [filteredRecords, selectedApprovalStatus]);
 
+  useEffect(() => {
+    setDetailedPage(1);
+  }, [selectedAcademicYear, selectedMonth, selectedEmpId, selectedApprovalStatus, reportTraineeSearch, detailedPerPage]);
+
+  const totalDetailedPages = Math.max(1, Math.ceil(displayedDetailedRecords.length / detailedPerPage));
+  const safeDetailedPage = Math.min(detailedPage, totalDetailedPages);
+  const paginatedDetailedRecords = useMemo(() => {
+    const start = (safeDetailedPage - 1) * detailedPerPage;
+    return displayedDetailedRecords.slice(start, start + detailedPerPage);
+  }, [displayedDetailedRecords, safeDetailedPage, detailedPerPage]);
+
+  const employeeLookupMap = useMemo(() => {
+    const map = new Map<string, Employee>();
+    employees.forEach((e) => {
+      if (e.id) {
+        map.set(e.id, e);
+        map.set(e.id.toLowerCase(), e);
+      }
+      if (e.employeeId && !map.has(e.employeeId)) {
+        map.set(e.employeeId, e);
+        map.set(e.employeeId.toLowerCase(), e);
+      }
+      if (e.email) {
+        const lowerEmail = e.email.toLowerCase();
+        if (!map.has(lowerEmail)) map.set(lowerEmail, e);
+      }
+    });
+    return map;
+  }, [employees]);
+
   const handleApproveAllPending = () => {
     const pending = filteredRecords.filter((r) => !r.approvalStatus || r.approvalStatus === 'pending');
     if (pending.length === 0) return;
@@ -648,11 +682,21 @@ export function AdminReports() {
   };
 
   // Evaluation dataset calculation
+  const evaluationByEmpKey = useMemo(() => {
+    const map = new Map<string, Evaluation>();
+    evaluations.forEach((ev) => {
+      if (ev.employeeId && !map.has(ev.employeeId)) {
+        map.set(ev.employeeId, ev);
+      }
+    });
+    return map;
+  }, [evaluations]);
+
   const evaluatedTraineesList = useMemo(() => {
     const list = traineeEmployees.map((emp) => {
-      const evaluation = evaluations.find(
-        (ev) => ev.employeeId === emp.id || ev.employeeId === emp.employeeId
-      );
+      const evaluation =
+        evaluationByEmpKey.get(emp.id) ||
+        (emp.employeeId ? evaluationByEmpKey.get(emp.employeeId) : undefined);
       const metrics = getEvaluationMetrics(evaluation);
       return { emp, evaluation, metrics };
     });
@@ -691,7 +735,18 @@ export function AdminReports() {
 
       return true;
     });
-  }, [traineeEmployees, evaluations, selectedAcademicYear, evalCompanyFilter, evalGradeFilter, evalSearch]);
+  }, [traineeEmployees, evaluationByEmpKey, selectedAcademicYear, evalCompanyFilter, evalGradeFilter, evalSearch]);
+
+  useEffect(() => {
+    setEvalReportPage(1);
+  }, [selectedAcademicYear, evalCompanyFilter, evalGradeFilter, evalSearch, evalReportPerPage]);
+
+  const totalEvalReportPages = Math.max(1, Math.ceil(evaluatedTraineesList.length / evalReportPerPage));
+  const safeEvalReportPage = Math.min(evalReportPage, totalEvalReportPages);
+  const paginatedEvaluatedTrainees = useMemo(() => {
+    const start = (safeEvalReportPage - 1) * evalReportPerPage;
+    return evaluatedTraineesList.slice(start, start + evalReportPerPage);
+  }, [evaluatedTraineesList, safeEvalReportPage, evalReportPerPage]);
 
   const uniqueCompanies = useMemo(() => {
     const set = new Set<string>();
@@ -1263,7 +1318,7 @@ export function AdminReports() {
                       </td>
                     </tr>
                   ) : (
-                    evaluatedTraineesList.map(({ emp, evaluation, metrics }) => {
+                    paginatedEvaluatedTrainees.map(({ emp, evaluation, metrics }) => {
                       const gradeStyle = metrics.isRated && metrics.grade ? GRADE_BADGES[metrics.grade] : null;
                       return (
                         <tr key={emp.id} className="hover:bg-slate-50/60 transition-colors">
@@ -1397,6 +1452,71 @@ export function AdminReports() {
                 </tbody>
               </table>
             </div>
+
+            {evaluatedTraineesList.length > 0 && (
+              <div className="px-5 py-3.5 border-t border-gray-100 bg-slate-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-gray-500 no-print">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <span>
+                    Showing{' '}
+                    <strong className="text-gray-800">
+                      {(safeEvalReportPage - 1) * evalReportPerPage + 1}
+                    </strong>{' '}
+                    to{' '}
+                    <strong className="text-gray-800">
+                      {Math.min(safeEvalReportPage * evalReportPerPage, evaluatedTraineesList.length)}
+                    </strong>{' '}
+                    of <strong className="text-gray-800">{evaluatedTraineesList.length}</strong> trainees
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span>Rows:</span>
+                    <select
+                      value={evalReportPerPage}
+                      onChange={(e) => setEvalReportPerPage(Number(e.target.value))}
+                      className="px-2 py-1 rounded-lg border border-gray-200 bg-white text-xs font-bold text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                    >
+                      <option value={10}>10</option>
+                      <option value={25}>25</option>
+                      <option value={50}>50</option>
+                    </select>
+                  </div>
+                </div>
+
+                {totalEvalReportPages > 1 && (
+                  <div className="flex items-center gap-1 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setEvalReportPage((p) => Math.max(1, Math.min(p, totalEvalReportPages) - 1))}
+                      disabled={safeEvalReportPage <= 1}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-gray-200 bg-white text-xs font-bold text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <ChevronLeft size={14} /> Prev
+                    </button>
+                    {getPaginationWindow(safeEvalReportPage, totalEvalReportPages, 7).map((pageNum) => (
+                      <button
+                        key={pageNum}
+                        type="button"
+                        onClick={() => setEvalReportPage(pageNum)}
+                        className={`min-w-[30px] h-7 px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                          pageNum === safeEvalReportPage
+                            ? 'bg-blue-700 text-white shadow-2xs'
+                            : 'bg-white border border-gray-200 text-gray-600 hover:bg-gray-50'
+                        }`}
+                      >
+                        {pageNum}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setEvalReportPage((p) => Math.min(totalEvalReportPages, Math.min(p, totalEvalReportPages) + 1))}
+                      disabled={safeEvalReportPage >= totalEvalReportPages}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-gray-200 bg-white text-xs font-bold text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      Next <ChevronRight size={14} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Official Signatures for Print Mode */}
@@ -2101,7 +2221,7 @@ export function AdminReports() {
               </div>
             )}
 
-            <div className="overflow-x-auto max-h-96">
+            <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead className="sticky top-0 bg-gray-50 border-b border-gray-100 z-10">
                   <tr className="text-xs font-semibold text-gray-500 uppercase tracking-wider">
@@ -2135,13 +2255,10 @@ export function AdminReports() {
                       </td>
                     </tr>
                   ) : (
-                    displayedDetailedRecords.map((record) => {
-                      const emp = employees.find(
-                        (e) =>
-                          e.id === record.employeeId ||
-                          e.employeeId === record.employeeId ||
-                          (e.email && record.employeeId && e.email.toLowerCase() === record.employeeId.toLowerCase())
-                      );
+                    paginatedDetailedRecords.map((record) => {
+                      const emp = record.employeeId
+                        ? employeeLookupMap.get(record.employeeId) || employeeLookupMap.get(record.employeeId.toLowerCase())
+                        : undefined;
                       let displayName = emp?.name;
                       let displayCode = emp?.employeeId;
                       if (!displayName) {
@@ -2293,6 +2410,72 @@ export function AdminReports() {
                 </tbody>
               </table>
             </div>
+
+            {displayedDetailedRecords.length > 0 && (
+              <div className="px-4 py-3 border-t border-gray-100 bg-gray-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-gray-500 no-print">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <span>
+                    Showing{' '}
+                    <strong className="text-gray-800">
+                      {(safeDetailedPage - 1) * detailedPerPage + 1}
+                    </strong>{' '}
+                    to{' '}
+                    <strong className="text-gray-800">
+                      {Math.min(safeDetailedPage * detailedPerPage, displayedDetailedRecords.length)}
+                    </strong>{' '}
+                    of <strong className="text-gray-800">{displayedDetailedRecords.length}</strong> records
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span>Rows:</span>
+                    <select
+                      value={detailedPerPage}
+                      onChange={(e) => setDetailedPerPage(Number(e.target.value))}
+                      className="px-2 py-1 rounded-lg border border-gray-200 bg-white text-xs font-bold text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                    >
+                      <option value={15}>15</option>
+                      <option value={30}>30</option>
+                      <option value={50}>50</option>
+                      <option value={100}>100</option>
+                    </select>
+                  </div>
+                </div>
+
+                {totalDetailedPages > 1 && (
+                  <div className="flex items-center gap-1 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setDetailedPage((p) => Math.max(1, Math.min(p, totalDetailedPages) - 1))}
+                      disabled={safeDetailedPage <= 1}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-gray-200 bg-white text-xs font-bold text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <ChevronLeft size={14} /> Prev
+                    </button>
+                    {getPaginationWindow(safeDetailedPage, totalDetailedPages, 7).map((pageNum) => (
+                      <button
+                        key={pageNum}
+                        type="button"
+                        onClick={() => setDetailedPage(pageNum)}
+                        className={`min-w-[30px] h-7 px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                          pageNum === safeDetailedPage
+                            ? 'bg-blue-700 text-white shadow-2xs'
+                            : 'bg-white border border-gray-200 text-gray-600 hover:bg-gray-50'
+                        }`}
+                      >
+                        {pageNum}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setDetailedPage((p) => Math.min(totalDetailedPages, Math.min(p, totalDetailedPages) + 1))}
+                      disabled={safeDetailedPage >= totalDetailedPages}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-gray-200 bg-white text-xs font-bold text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      Next <ChevronRight size={14} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </motion.div>
         </>
       )}

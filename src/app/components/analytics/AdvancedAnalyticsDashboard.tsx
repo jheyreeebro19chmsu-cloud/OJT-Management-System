@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   GraduationCap,
   Clock,
@@ -14,6 +14,7 @@ import {
   CheckCircle,
   AlertCircle,
   Award,
+  ChevronLeft,
   ChevronRight,
   Info,
 } from 'lucide-react';
@@ -32,6 +33,7 @@ import {
 } from 'recharts';
 
 import { Employee, TimeRecord } from '../../types';
+import { getPaginationWindow } from '../../utils/pagination';
 
 interface AdvancedAnalyticsDashboardProps {
   records: TimeRecord[];
@@ -54,6 +56,12 @@ export function AdvancedAnalyticsDashboard({
   const [viewMode, setViewMode] = useState<AnalyticsViewMode>('attendance_trend');
   const [timeGranularity, setTimeGranularity] = useState<TimeGranularity>('daily');
   const [hoveredCalendarDay, setHoveredCalendarDay] = useState<any | null>(null);
+  const [milestonePage, setMilestonePage] = useState(1);
+  const milestonePerPage = 12;
+
+  useEffect(() => {
+    setMilestonePage(1);
+  }, [selectedMonth, selectedAcademicYear, trainees.length]);
 
   // Parse Year and Month for filtering and labels
   const { year, month, daysInMonth, monthLabel, monthKey } = useMemo(() => {
@@ -75,12 +83,33 @@ export function AdvancedAnalyticsDashboard({
   // 1. INDIVIDUAL TRAINEE TOTALS & MILESTONES (All-Time Progress)
   // -------------------------------------------------------------
   const traineeProgressList = useMemo(() => {
+    const allByEmpKey = new Map<string, TimeRecord[]>();
+    allRecords.forEach((r) => {
+      if (!r.employeeId) return;
+      const arr = allByEmpKey.get(r.employeeId);
+      if (arr) arr.push(r);
+      else allByEmpKey.set(r.employeeId, [r]);
+    });
+
+    const monthByEmpKey = new Map<string, TimeRecord[]>();
+    records.forEach((r) => {
+      if (!r.employeeId) return;
+      const arr = monthByEmpKey.get(r.employeeId);
+      if (arr) arr.push(r);
+      else monthByEmpKey.set(r.employeeId, [r]);
+    });
+
+    const collectRecords = (map: Map<string, TimeRecord[]>, t: Employee): TimeRecord[] => {
+      const a = t.id ? map.get(t.id) : undefined;
+      const b = t.employeeId && t.employeeId !== t.id ? map.get(t.employeeId) : undefined;
+      if (a && b) return Array.from(new Set([...a, ...b]));
+      return a || b || [];
+    };
+
     return trainees.map((t) => {
       const requiredHours = Number(t.requiredHours) || 600;
       // All-time records for this specific trainee
-      const studentRecords = allRecords.filter(
-        (r) => r.employeeId === t.id || r.employeeId === t.employeeId
-      );
+      const studentRecords = collectRecords(allByEmpKey, t);
       const renderedHours = studentRecords.reduce(
         (sum, r) => sum + (Number(r.totalHours) || 0),
         0
@@ -90,9 +119,7 @@ export function AdvancedAnalyticsDashboard({
       const remainingHours = Math.max(0, Math.round((requiredHours - roundedRendered) * 10) / 10);
 
       // Current month rendered hours
-      const thisMonthRecords = records.filter(
-        (r) => r.employeeId === t.id || r.employeeId === t.employeeId
-      );
+      const thisMonthRecords = collectRecords(monthByEmpKey, t);
       const thisMonthHours = Math.round(
         thisMonthRecords.reduce((sum, r) => sum + (Number(r.totalHours) || 0), 0) * 10
       ) / 10;
@@ -861,19 +888,27 @@ export function AdvancedAnalyticsDashboard({
         )}
 
         {/* VIEW 2: TRAINEE MILESTONES & PROGRESS LEADERBOARD */}
-        {viewMode === 'trainee_milestones' && (
+        {viewMode === 'trainee_milestones' && (() => {
+          const totalMilestonePages = Math.max(1, Math.ceil(traineeProgressList.length / milestonePerPage));
+          const safeMilestonePage = Math.min(milestonePage, totalMilestonePages);
+          const startIdx = (safeMilestonePage - 1) * milestonePerPage;
+          const paginatedMilestones = traineeProgressList.slice(startIdx, startIdx + milestonePerPage);
+
+          return (
           <div className="space-y-4">
-            <div className="flex items-center justify-between text-xs text-slate-500">
+            <div className="flex items-center justify-between text-xs text-slate-500 flex-wrap gap-2">
               <span>
-                Individual student progress toward the required <strong>600 hours</strong>
+                Individual student progress toward their required OJT hours
               </span>
               <span className="font-semibold text-slate-700">
-                Showing top trainees by hours completed
+                {traineeProgressList.length === 0
+                  ? '0 trainees'
+                  : `Showing ${startIdx + 1}–${Math.min(startIdx + milestonePerPage, traineeProgressList.length)} of ${traineeProgressList.length} trainees`}
               </span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[460px] overflow-y-auto pr-1">
-              {traineeProgressList.map((t) => (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {paginatedMilestones.map((t) => (
                 <div
                   key={t.id}
                   className="p-3.5 rounded-2xl border border-slate-200/90 bg-slate-50/50 hover:bg-white hover:shadow-xs transition-all"
@@ -936,8 +971,50 @@ export function AdvancedAnalyticsDashboard({
                 </div>
               ))}
             </div>
+
+            {totalMilestonePages > 1 && (
+              <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap text-xs no-print">
+                <span className="text-slate-500">
+                  Page <strong className="text-slate-800">{safeMilestonePage}</strong> of{' '}
+                  <strong className="text-slate-800">{totalMilestonePages}</strong>
+                </span>
+                <div className="flex items-center gap-1 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setMilestonePage((p) => Math.max(1, Math.min(p, totalMilestonePages) - 1))}
+                    disabled={safeMilestonePage <= 1}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-slate-200 bg-white font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <ChevronLeft size={14} /> Prev
+                  </button>
+                  {getPaginationWindow(safeMilestonePage, totalMilestonePages, 7).map((pageNum) => (
+                    <button
+                      key={pageNum}
+                      type="button"
+                      onClick={() => setMilestonePage(pageNum)}
+                      className={`min-w-[28px] h-7 px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                        pageNum === safeMilestonePage
+                          ? 'bg-blue-700 text-white shadow-2xs'
+                          : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {pageNum}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setMilestonePage((p) => Math.min(totalMilestonePages, Math.min(p, totalMilestonePages) + 1))}
+                    disabled={safeMilestonePage >= totalMilestonePages}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-slate-200 bg-white font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    Next <ChevronRight size={14} />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
-        )}
+          );
+        })()}
 
         {/* VIEW 3: BY HOST TRAINING ESTABLISHMENT (HTE) */}
         {viewMode === 'by_hte' && (
