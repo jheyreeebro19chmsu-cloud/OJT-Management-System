@@ -90,7 +90,7 @@ function RecordPhotoThumbnail({
 }
 
 export function Records() {
-  const { getCurrentEmployee, getEmployeeRecords, updateTimeRecord } = useApp();
+  const { getCurrentEmployee, getEmployeeRecords, updateTimeRecord, refreshData } = useApp();
   const employee = getCurrentEmployee();
   const currentEmp = employee || getCurrentEmployee();
   const empLookupId = currentEmp?.id || currentEmp?.employeeId || '';
@@ -102,8 +102,23 @@ export function Records() {
     if (fromUrl === 'timeline') return 'timeline';
     const saved = typeof window !== 'undefined' ? sessionStorage.getItem('app_records_view') : null;
     if (saved === 'monthly_dttr' || saved === 'timeline') return saved;
-    return 'timeline';
+    return 'monthly_dttr';
   });
+
+  useEffect(() => {
+    const fromUrl = searchParams.get('view');
+    if (fromUrl === 'monthly_dttr' || fromUrl === 'dttr') {
+      setViewModeState('monthly_dttr');
+      try { sessionStorage.setItem('app_records_view', 'monthly_dttr'); } catch {}
+    } else if (fromUrl === 'timeline') {
+      setViewModeState('timeline');
+      try { sessionStorage.setItem('app_records_view', 'timeline'); } catch {}
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    refreshData?.({ force: true } as any)?.catch?.(() => {});
+  }, []);
 
   const setViewMode = (mode: 'timeline' | 'monthly_dttr') => {
     setViewModeState(mode);
@@ -486,12 +501,15 @@ export function Records() {
                       </div>
                     )}
 
-                    {record.notes && (
-                      <div className="mt-3 bg-gray-50 rounded-xl p-3">
-                        <p className="text-xs text-gray-500 font-medium">Notes</p>
-                        <p className="text-xs text-gray-700 mt-0.5">{record.notes}</p>
-                      </div>
-                    )}
+                    {(() => {
+                      const cleanNoteText = String(record.notes || '').replace(/\s*\[slots:.*?\]/g, '').trim();
+                      return cleanNoteText ? (
+                        <div className="mt-3 bg-gray-50 rounded-xl p-3">
+                          <p className="text-xs text-gray-500 font-medium">Daily Task / Notes</p>
+                          <p className="text-xs text-gray-700 mt-0.5">{cleanNoteText}</p>
+                        </div>
+                      ) : null;
+                    })()}
                   </motion.div>
                 )}
               </motion.div>

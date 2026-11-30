@@ -213,50 +213,26 @@ export function TimeRecord() {
     return undefined;
   };
 
-  // Auto-slot selector logic
-  const getRecommendedSlot = (rec: TimeRecordType | null, hour: number): AttendanceSlot => {
+  // Auto-slot selector logic (strictly follows 4-slot DTTR order: AM In -> AM Out -> PM In -> PM Out)
+  const getRecommendedSlot = (rec: TimeRecordType | null, _hour: number): AttendanceSlot => {
     const amInMins = rec?.amArrival ? parseTimeToMinutes(rec.amArrival) : (rec?.timeIn ? parseTimeToMinutes(rec.timeIn) : null);
-    const hasAmIn = Boolean(rec?.amArrival || (amInMins !== null && amInMins < 12 * 60));
+    const hasAmIn = Boolean(rec?.amArrival || (amInMins !== null && amInMins < 12 * 60 && !rec?.pmArrival));
 
-    const amOutMins = rec?.amDeparture ? parseTimeToMinutes(rec.amDeparture) : null;
-    const hasAmOut = Boolean(rec?.amDeparture && (amOutMins === null || amOutMins < 13 * 60));
+    const isPlaceholderAmOut = Boolean(rec?.amDeparture === '12:00:00' && !rec?.amDepartureFaceVerified);
+    const hasAmOut = Boolean(rec?.amDeparture && !isPlaceholderAmOut);
 
-    const pmInMins = rec?.pmArrival ? parseTimeToMinutes(rec.pmArrival) : (rec?.timeIn ? parseTimeToMinutes(rec.timeIn) : null);
-    const hasPmIn = Boolean(rec?.pmArrival || (pmInMins !== null && pmInMins >= 12 * 60));
+    const isPlaceholderPmIn = Boolean(rec?.pmArrival === '13:00:00' && !rec?.pmArrivalFaceVerified);
+    const hasPmIn = Boolean(rec?.pmArrival && !isPlaceholderPmIn);
 
-    const pmOutMins = rec?.pmDeparture ? parseTimeToMinutes(rec.pmDeparture) : (rec?.timeOut ? parseTimeToMinutes(rec.timeOut) : null);
-    const hasPmOut = Boolean(rec?.pmDeparture || (pmOutMins !== null && pmOutMins >= 12 * 60));
-
-    // 1. Not timed in at all yet:
-    if (!hasAmIn && !hasPmIn) {
-      if (hour >= 13) {
-        return 'pm_arrival';
-      }
+    if (!hasAmIn) {
       return 'am_arrival';
     }
-
-    // 2. Trainee timed in this morning:
-    if (hasAmIn) {
-      // If afternoon/evening (hour >= 13, e.g. 1:00 PM onwards):
-      if (hour >= 13) {
-        if (!hasPmOut) return 'pm_departure';
-      }
-      // If lunch hour (11:30 AM – 1:00 PM):
-      if (!hasAmOut) {
-        return 'am_departure';
-      }
-      // If lunch out recorded and waiting for PM arrival:
-      if (!hasPmIn) {
-        return 'pm_arrival';
-      }
-      return 'pm_departure';
+    if (!hasAmOut) {
+      return 'am_departure';
     }
-
-    // 3. Trainee started in afternoon (PM In):
-    if (hasPmIn && !hasPmOut) {
-      return 'pm_departure';
+    if (!hasPmIn) {
+      return 'pm_arrival';
     }
-
     return 'pm_departure';
   };
 
@@ -597,18 +573,19 @@ export function TimeRecord() {
           ? timeStr
           : (baseOutMins !== null && baseOutMins >= 13 * 60 && baseSafeTimeOut !== baseRec?.amDeparture ? baseSafeTimeOut : undefined));
 
-      // Auto-correct: If am_departure was clicked in the afternoon/evening (>= 1:00 PM / 13:00), treat as pm_departure
-      if (slot === 'am_departure' && nowMins >= 13 * 60 && !baseRec?.pmDeparture) {
-        newPmDeparture = timeStr;
-        newAmDeparture = (baseRec?.amDeparture && !isBridgeAmOut) ? baseRec.amDeparture : (newAmArrival ? '12:00:00' : undefined);
-        if (newAmArrival && !newPmArrival) {
-          newPmArrival = '13:00:00';
-        }
-      }
-
       // Continuous full-day shift bridging (Civil Service Form 48 DTTR Standard):
-      // If trainee clocked in morning and clocks out in afternoon/evening without separate lunch punches
-      if ((slot === 'pm_departure' || nowMins >= 13 * 60) && newAmArrival && newPmDeparture) {
+      // Only fill 12:00 / 13:00 bridge if trainee clocked morning AM In (< 12:00) and afternoon PM Out (>= 13:00) without separate lunch punches
+      const amInCheck = newAmArrival ? parseTimeToMinutes(newAmArrival) : null;
+      const pmOutCheck = newPmDeparture ? parseTimeToMinutes(newPmDeparture) : null;
+      if (
+        slot === 'pm_departure' &&
+        newAmArrival &&
+        newPmDeparture &&
+        amInCheck !== null &&
+        pmOutCheck !== null &&
+        amInCheck < 12 * 60 &&
+        pmOutCheck >= 13 * 60
+      ) {
         if (!newAmDeparture) newAmDeparture = '12:00:00';
         if (!newPmArrival) newPmArrival = '13:00:00';
       }
@@ -645,12 +622,12 @@ export function TimeRecord() {
         timeOutLocation: slot.includes('departure') ? (geofenceCoords || (currentEmp as any)?.registrationLocation || baseRec?.timeOutLocation) : baseRec?.timeOutLocation,
         amArrivalFaceVerified: Boolean(baseRec?.amArrivalFaceVerified || slot === 'am_arrival'),
         amArrivalGeofenced: Boolean(baseRec?.amArrivalGeofenced || (slot === 'am_arrival' && geofencePassed)),
-        amDepartureFaceVerified: Boolean(baseRec?.amDepartureFaceVerified || (slot === 'am_departure' && nowMins < 13 * 60)),
-        amDepartureGeofenced: Boolean(baseRec?.amDepartureGeofenced || (slot === 'am_departure' && nowMins < 13 * 60 && geofencePassed)),
+        amDepartureFaceVerified: Boolean(baseRec?.amDepartureFaceVerified || slot === 'am_departure'),
+        amDepartureGeofenced: Boolean(baseRec?.amDepartureGeofenced || (slot === 'am_departure' && geofencePassed)),
         pmArrivalFaceVerified: Boolean(baseRec?.pmArrivalFaceVerified || slot === 'pm_arrival'),
         pmArrivalGeofenced: Boolean(baseRec?.pmArrivalGeofenced || (slot === 'pm_arrival' && geofencePassed)),
-        pmDepartureFaceVerified: Boolean(baseRec?.pmDepartureFaceVerified || slot === 'pm_departure' || (slot === 'am_departure' && nowMins >= 13 * 60)),
-        pmDepartureGeofenced: Boolean(baseRec?.pmDepartureGeofenced || ((slot === 'pm_departure' || (slot === 'am_departure' && nowMins >= 13 * 60)) && geofencePassed)),
+        pmDepartureFaceVerified: Boolean(baseRec?.pmDepartureFaceVerified || slot === 'pm_departure'),
+        pmDepartureGeofenced: Boolean(baseRec?.pmDepartureGeofenced || (slot === 'pm_departure' && geofencePassed)),
         ...(imageData ? (slot.includes('arrival') ? { timeInPhoto: imageData } : { timeOutPhoto: imageData }) : {}),
       };
 

@@ -12,7 +12,7 @@ import {
   Shield,
   User,
 } from 'lucide-react';
-import { TraineeDocuments } from '../types';
+import { Employee, RequiredDocument, TraineeDocuments } from '../types';
 
 export type TraineeDocKey = Extract<keyof TraineeDocuments, string>;
 
@@ -168,4 +168,119 @@ export function getTraineeDocItem(
   if (key === 'medical' && (submittedDocs.medicalCertificate || (submittedDocs as any).medCert)) return submittedDocs.medicalCertificate || (submittedDocs as any).medCert;
   if (key === 'endorsement' && (submittedDocs.endorsementLetter || (submittedDocs as any).endorsementDoc)) return submittedDocs.endorsementLetter || (submittedDocs as any).endorsementDoc;
   return undefined;
+}
+
+/**
+ * Resolves a standard 10 pre-requirement key from a documentId/reqId without
+ * falsely matching timestamped custom document IDs (e.g. "doc-1796059546580-..." contains "doc-1").
+ */
+export function resolveStandardDocKeyFromId(documentId?: string): TraineeDocKey | null {
+  if (!documentId) return null;
+  const raw = String(documentId).trim();
+  const lower = raw.toLowerCase();
+
+  if (REQUIRED_TRAINEE_DOC_KEYS.includes(raw as TraineeDocKey)) {
+    return raw as TraineeDocKey;
+  }
+  const caseKey = REQUIRED_TRAINEE_DOC_KEYS.find((k) => k.toLowerCase() === lower);
+  if (caseKey) return caseKey;
+
+  // Timestamped custom/additional requirement IDs (doc-17...) must preserve their own ID key
+  if (/^doc-\d{10,}/i.test(lower)) {
+    return null;
+  }
+
+  const exactNumMap: Record<string, TraineeDocKey> = {
+    'doc-1': 'internshipAgreement',
+    'doc-2': 'moa',
+    'doc-3': 'consent',
+    'doc-4': 'trainingPlan',
+    'doc-5': 'pledgeOfConduct',
+    'doc-6': 'medical',
+    'doc-7': 'application',
+    'doc-8': 'resume',
+    'doc-9': 'enrolmentForm',
+    'doc-10': 'endorsement',
+  };
+  if (exactNumMap[lower]) return exactNumMap[lower];
+
+  for (const std of REQUIRED_TRAINEE_DOCUMENTS) {
+    if (lower === std.id || lower === `req-${std.key}` || lower.startsWith(`req-${std.key.toLowerCase()}-`)) {
+      return std.key;
+    }
+  }
+
+  if (lower.includes('internship') || lower.includes('contract') || lower === 'agreement') return 'internshipAgreement';
+  if (lower.includes('memorandum') || lower === 'moa') return 'moa';
+  if (lower.includes('parental') || lower === 'consent' || lower === 'parent_consent') return 'consent';
+  if (lower.includes('trainingplan') || lower === 'training_plan') return 'trainingPlan';
+  if (lower.includes('pledge') || lower.includes('conduct')) return 'pledgeOfConduct';
+  if (lower.includes('medical')) return 'medical';
+  if (lower === 'application' || lower === 'applicationform' || lower === 'application_letter') return 'application';
+  if (lower.includes('resume') || lower.includes('biodata') || lower.includes('bio-data')) return 'resume';
+  if (lower.includes('enrolment') || lower.includes('enrollment')) return 'enrolmentForm';
+  if (lower.includes('endorsement')) return 'endorsement';
+  return null;
+}
+
+export function isStandardRequirementItem(req: RequiredDocument, empId?: string): boolean {
+  if (!req) return false;
+  if (req.targetRequirementKey) return true;
+  const normalizedTitle = String(req.title || '').toLowerCase().trim();
+  return REQUIRED_TRAINEE_DOCUMENTS.some(
+    (std) =>
+      std.key === req.id ||
+      std.id === req.id ||
+      (empId && req.id === `req-${std.key}-${empId}`) ||
+      (normalizedTitle && std.title.toLowerCase().trim() === normalizedTitle)
+  );
+}
+
+/**
+ * Determines whether an Additional Document should appear on a given trainee's checklist:
+ * - Instructor-added Additional Documents sync immediately to existing trainees registered before/when published.
+ * - Newly registered trainees (created after publication / outside the cohort snapshot) only have the 10 pre-requirements.
+ */
+export function isAdditionalRequirementAssignedToTrainee(
+  req: RequiredDocument | null | undefined,
+  emp: Pick<Employee, 'id' | 'employeeId' | 'course' | 'createdAt' | 'academicYear'> | null | undefined
+): boolean {
+  if (!req || !emp) return false;
+  if (/^\s*synced from (?:instructor|hte) announcement\b/i.test(String(req.notes || ''))) {
+    return false;
+  }
+  if (isStandardRequirementItem(req, emp.id || emp.employeeId)) {
+    return false;
+  }
+
+  const matchesDirectTarget =
+    (emp.id && req.employeeId === emp.id) ||
+    Boolean(emp.employeeId && req.employeeId === emp.employeeId);
+  if (matchesDirectTarget) return true;
+
+  if (req.targetCourse && req.targetCourse !== 'all' && emp.course && emp.course !== req.targetCourse) {
+    return false;
+  }
+  if (req.academicYear && req.academicYear !== 'all' && emp.academicYear && emp.academicYear !== req.academicYear) {
+    return false;
+  }
+
+  if (Array.isArray(req.assignedEmployeeIds)) {
+    if (req.assignedEmployeeIds.length === 0) return false;
+    return Boolean(
+      (emp.id && req.assignedEmployeeIds.includes(emp.id)) ||
+        (emp.employeeId && req.assignedEmployeeIds.includes(emp.employeeId))
+    );
+  }
+
+  // Legacy/global Instructor requirement without assignedEmployeeIds snapshot:
+  // only assign to trainees whose account existed at or before the document was published.
+  if (req.employeeId === 'all' || !req.employeeId) {
+    const reqMs = req.createdAt ? new Date(req.createdAt).getTime() : NaN;
+    const empMs = emp.createdAt ? new Date(emp.createdAt).getTime() : NaN;
+    if (Number.isNaN(reqMs) || Number.isNaN(empMs)) return false;
+    return empMs <= reqMs;
+  }
+
+  return false;
 }

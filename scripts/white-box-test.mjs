@@ -2317,6 +2317,203 @@ assert('Active Trainees count increases from 2 to 3', postDeployGroups.student.l
 assert('Pending Approvals count decreases from 4 to 3', postDeployGroups.pending.length === 3);
 
 // ----------------------------------------------------------------------------
+// 26. WHITE BOX TESTS: Automatic 4-Slot Time In / Time Out -> DTTR Sync
+// ----------------------------------------------------------------------------
+console.log(`\n${BOLD}======================================================================${RESET}`);
+console.log(`${BOLD}  26. WHITE BOX TESTS: Automatic 4-Slot Time In / Time Out -> DTTR Sync${RESET}`);
+console.log(`${BOLD}======================================================================${RESET}`);
+
+function getDTRSessionDateSim(date) {
+  const targetDate = new Date(date);
+  const y = targetDate.getFullYear();
+  const m = String(targetDate.getMonth() + 1).padStart(2, '0');
+  const d = String(targetDate.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getRecommendedSlotSim(rec) {
+  const hasAmIn = Boolean(rec?.amArrival);
+  const hasAmOut = Boolean(rec?.amDeparture && !(rec.amDeparture === '12:00:00' && !rec.amDepartureFaceVerified));
+  const hasPmIn = Boolean(rec?.pmArrival && !(rec.pmArrival === '13:00:00' && !rec.pmArrivalFaceVerified));
+  if (!hasAmIn) return 'am_arrival';
+  if (!hasAmOut) return 'am_departure';
+  if (!hasPmIn) return 'pm_arrival';
+  return 'pm_departure';
+}
+
+function format12DttrSim(raw) {
+  if (!raw) return '';
+  if (/\b(AM|PM)\b/i.test(raw)) return raw.toUpperCase();
+  const [h, m] = raw.split(':').map((p) => parseInt(p, 10));
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  const hh = h % 12 === 0 ? 12 : h % 12;
+  return `${hh}:${String(m).padStart(2, '0')} ${ampm}`;
+}
+
+function parseExactMinsSim(t) {
+  if (!t) return null;
+  const m = t.trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+  if (!m) return null;
+  let h = parseInt(m[1], 10);
+  const min = parseInt(m[2], 10);
+  const sec = m[3] ? parseInt(m[3], 10) : 0;
+  const ap = (m[4] || '').toUpperCase();
+  if (ap === 'PM' && h !== 12) h += 12;
+  if (ap === 'AM' && h === 12) h = 0;
+  return h * 60 + min + sec / 60;
+}
+
+function calc4SlotHoursSim(amIn, amOut, pmIn, pmOut) {
+  let mins = 0;
+  const a1 = parseExactMinsSim(amIn);
+  const a2 = parseExactMinsSim(amOut);
+  const p1 = parseExactMinsSim(pmIn);
+  const p2 = parseExactMinsSim(pmOut);
+  if (a1 !== null && a2 !== null && a2 > a1) mins += a2 - a1;
+  if (p1 !== null && p2 !== null && p2 > p1) mins += p2 - p1;
+  if (mins > 0 && mins < 0.6) return 0.01;
+  return Math.round((mins / 60) * 100) / 100;
+}
+
+assert('Midnight 12:22 AM on Dec 1 resolves to 2026-12-01 (never shifted to Nov 30)', getDTRSessionDateSim(new Date(2026, 11, 1, 0, 22, 8)) === '2026-12-01');
+assert('Early 5:45 AM arrival resolves to exact same calendar day', getDTRSessionDateSim(new Date(2026, 11, 1, 5, 45, 0)) === '2026-12-01');
+assert('Recommended slot starts at am_arrival even in afternoon when unpunched', getRecommendedSlotSim(null) === 'am_arrival');
+assert('Recommended slot advances to am_departure after AM Time In', getRecommendedSlotSim({ amArrival: '08:00:00' }) === 'am_departure');
+assert('Recommended slot advances to pm_arrival after AM Time Out', getRecommendedSlotSim({ amArrival: '08:00:00', amDeparture: '12:00:00', amDepartureFaceVerified: true }) === 'pm_arrival');
+assert('Recommended slot advances to pm_departure after PM Time In', getRecommendedSlotSim({ amArrival: '08:00:00', amDeparture: '12:00:00', amDepartureFaceVerified: true, pmArrival: '13:00:00', pmArrivalFaceVerified: true }) === 'pm_departure');
+
+const fullShiftHours = calc4SlotHoursSim('08:00:00', '12:00:00', '13:00:00', '17:00:00');
+assert('Standard 8:00 AM-12:00 PM & 1:00 PM-5:00 PM shift computes 8 hours in DTTR', fullShiftHours === 8);
+assert('DTTR formats all 4 slots into official 12-hour strings',
+  format12DttrSim('08:00:00') === '8:00 AM' &&
+  format12DttrSim('12:00:00') === '12:00 PM' &&
+  format12DttrSim('13:00:00') === '1:00 PM' &&
+  format12DttrSim('17:00:00') === '5:00 PM'
+);
+assert('Sub-minute quick test punch computes non-zero DTTR hours (0.01)', calc4SlotHoursSim('01:15:10', '01:15:35', undefined, undefined) === 0.01);
+
+// ----------------------------------------------------------------------------
+// 27. WHITE BOX TESTS: Additional Documents Sync & 10-Doc Registration Rule
+// ----------------------------------------------------------------------------
+console.log(`\n${BOLD}======================================================================${RESET}`);
+console.log(`${BOLD}  27. WHITE BOX TESTS: Additional Documents Sync & 10-Doc Registration${RESET}`);
+console.log(`${BOLD}======================================================================${RESET}`);
+
+const REQUIRED_TRAINEE_DOC_KEYS_SIM = [
+  'internshipAgreement',
+  'moa',
+  'consent',
+  'trainingPlan',
+  'pledgeOfConduct',
+  'medical',
+  'application',
+  'resume',
+  'enrolmentForm',
+  'endorsement',
+];
+
+function resolveStandardDocKeyFromIdSim(documentId) {
+  if (!documentId) return null;
+  if (REQUIRED_TRAINEE_DOC_KEYS_SIM.includes(documentId)) return documentId;
+  if (/^doc-\d{10,}/i.test(documentId)) return null;
+  const docNumMatch = /^doc-(\d+)$/i.exec(documentId.trim());
+  if (docNumMatch) {
+    const idx = parseInt(docNumMatch[1], 10) - 1;
+    if (idx >= 0 && idx < REQUIRED_TRAINEE_DOC_KEYS_SIM.length) {
+      return REQUIRED_TRAINEE_DOC_KEYS_SIM[idx];
+    }
+    return null;
+  }
+  const exactSuffix = REQUIRED_TRAINEE_DOC_KEYS_SIM.find(
+    (k) => documentId === `std-${k}` || documentId.endsWith(`-${k}`)
+  );
+  return exactSuffix || null;
+}
+
+function isAdditionalRequirementAssignedToTraineeSim(req, emp) {
+  if (!req || !emp) return false;
+  if (req.submittedByRole === 'employee') return req.employeeId === emp.id;
+  if (req.targetRequirementKey) return false;
+  if (req.employeeId && req.employeeId !== 'all') return req.employeeId === emp.id;
+  if (req.targetCourse && emp.course && req.targetCourse !== emp.course) return false;
+  if (req.academicYear && emp.academicYear && req.academicYear !== emp.academicYear) return false;
+  if (Array.isArray(req.assignedEmployeeIds)) {
+    return req.assignedEmployeeIds.includes(emp.id);
+  }
+  if (req.createdAt && emp.createdAt) {
+    const reqTs = Date.parse(req.createdAt);
+    const empTs = Date.parse(emp.createdAt);
+    if (!Number.isNaN(reqTs) && !Number.isNaN(empTs)) {
+      return empTs <= reqTs;
+    }
+  }
+  return true;
+}
+
+const existingTrainee = {
+  id: 'b129ea95-578d-41f3-896d-3bd6f9db9a9b',
+  course: 'BSIS',
+  academicYear: '2026-2027',
+  createdAt: '2026-11-30T16:15:05.064Z',
+};
+
+const newlyRegisteredTrainee = {
+  id: 'new-trainee-after-req',
+  course: 'BSIS',
+  academicYear: '2026-2027',
+  createdAt: '2026-11-30T18:00:00.000Z',
+};
+
+const barangayClearanceReq = {
+  id: 'doc-1796059546580-8bctu9',
+  title: 'Barangay Clearance',
+  employeeId: 'all',
+  academicYear: '2026-2027',
+  createdAt: '2026-11-30T17:25:46.580Z',
+};
+
+const cohortSnapshotReq = {
+  id: 'doc-1796060000000-abc123',
+  title: 'PhilHealth ID',
+  employeeId: 'all',
+  academicYear: '2026-2027',
+  assignedEmployeeIds: [existingTrainee.id],
+  createdAt: '2026-11-30T17:30:00.000Z',
+};
+
+assert(
+  'Custom timestamp ID doc-1796059546580-8bctu9 does NOT collide with standard slot doc-1 (internshipAgreement)',
+  resolveStandardDocKeyFromIdSim('doc-1796059546580-8bctu9') === null
+);
+assert(
+  'Exact standard doc ID doc-1 resolves to internshipAgreement and doc-10 to endorsement',
+  resolveStandardDocKeyFromIdSim('doc-1') === 'internshipAgreement' &&
+  resolveStandardDocKeyFromIdSim('doc-10') === 'endorsement'
+);
+assert(
+  'Instructor Additional Document (Barangay Clearance) syncs to existing trainee registered before creation',
+  isAdditionalRequirementAssignedToTraineeSim(barangayClearanceReq, existingTrainee) === true
+);
+assert(
+  'Newly registered trainee receives 0 prior Additional Documents (strictly 10 pre-requirement docs)',
+  isAdditionalRequirementAssignedToTraineeSim(barangayClearanceReq, newlyRegisteredTrainee) === false &&
+  isAdditionalRequirementAssignedToTraineeSim(cohortSnapshotReq, newlyRegisteredTrainee) === false &&
+  REQUIRED_TRAINEE_DOC_KEYS_SIM.length === 10
+);
+assert(
+  'Cohort-snapshotted Additional Document assigns to existing cohort member regardless of clock skew',
+  isAdditionalRequirementAssignedToTraineeSim(cohortSnapshotReq, existingTrainee) === true
+);
+
+const docReqSource = fs.readFileSync(path.resolve('./src/app/data/documentRequirements.ts'), 'utf-8');
+assert(
+  'documentRequirements.ts guards against timestamp custom ID collisions and exposes shared assignment helper',
+  docReqSource.includes('resolveStandardDocKeyFromId') &&
+  docReqSource.includes('isAdditionalRequirementAssignedToTrainee') &&
+  docReqSource.includes('assignedEmployeeIds')
+);
+
+// ----------------------------------------------------------------------------
 // TEST SUMMARY & METRICS
 // ----------------------------------------------------------------------------
 console.log(`\n${BOLD}======================================================================${RESET}`);

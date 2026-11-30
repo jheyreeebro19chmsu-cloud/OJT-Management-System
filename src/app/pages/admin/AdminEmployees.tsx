@@ -12,7 +12,13 @@ import { getPhotoUrl } from '../../services/config';
 import { fetchEmployeeDocuments, fetchAllTraineeDocumentsStore, saveDocumentPassStatus, uploadDocumentToStorage } from '../../services/supabaseService';
 import { campusOptions, departmentOptions, getCoursesForDepartment } from '../../data/academicOptions';
 import { getCampusLocation } from '../../utils/campusLocations';
-import { REQUIRED_TRAINEE_DOCUMENTS, REQUIRED_TRAINEE_DOC_KEYS, getTraineeDocItem } from '../../data/documentRequirements';
+import {
+  REQUIRED_TRAINEE_DOCUMENTS,
+  REQUIRED_TRAINEE_DOC_KEYS,
+  getTraineeDocItem,
+  isStandardRequirementItem,
+  isAdditionalRequirementAssignedToTrainee,
+} from '../../data/documentRequirements';
 import { downloadDocument, getFileCategory, resolveSafeDocumentViewUrl, dataUrlToBlobUrl, openDocumentInNewTab } from '../../utils/attachmentHelper';
 import { isWithinNegrosOccidental } from '../../utils/geo';
 import { getPaginationWindow } from '../../utils/pagination';
@@ -74,6 +80,7 @@ export function AdminEmployees() {
     hostSupervisors,
     requiredDocuments = [],
     addRequiredDocument,
+    updateRequiredDocument,
     deleteRequiredDocument,
     getEmployeeRequiredDocuments,
     submitRequiredDocument,
@@ -217,37 +224,16 @@ export function AdminEmployees() {
     });
   };
 
-  // Helper to retrieve custom (File #11+) departmental/instructor requirements for an employee
+  // Helper to retrieve custom (File #11+) Additional Documents assigned to this specific trainee
   const getCustomRequirementsForEmp = (emp: Employee | null | undefined): RequiredDocument[] => {
     if (!emp) return [];
     const empId = emp.id || emp.employeeId;
-    const isStandardRequirement = (r: RequiredDocument) => {
-      const normalizedTitle = String(r.title || '').toLowerCase().trim();
-      return (
-        Boolean(r.targetRequirementKey) ||
-        REQUIRED_TRAINEE_DOCUMENTS.some(
-          (std) =>
-            std.key === r.id ||
-            std.id === r.id ||
-            r.id === `req-${std.key}-${empId}` ||
-            (normalizedTitle && std.title.toLowerCase().trim() === normalizedTitle)
-        )
-      );
-    };
-    const specific = getEmployeeRequiredDocuments(empId).filter(
-      (r) =>
-        !isStandardRequirement(r) &&
-        Boolean(
-          r.employeeId &&
-            r.employeeId !== 'all' &&
-            (r.employeeId === emp.id || (emp.employeeId && r.employeeId === emp.employeeId)) &&
-            r.uploadedBy !== 'Instructor' &&
-            !/^required document added by\b/i.test(String(r.description || ''))
-        )
+    const assigned = getEmployeeRequiredDocuments(empId).filter(
+      (r) => !isStandardRequirementItem(r, empId) && isAdditionalRequirementAssignedToTrainee(r, emp)
     );
 
     const map = new Map<string, RequiredDocument>();
-    for (const r of specific) {
+    for (const r of assigned) {
       if (r && r.id) map.set(r.id, r);
     }
     // Also surface any extra custom documents uploaded directly by the trainee in OJT Documents (`+ Add Document`)
@@ -373,7 +359,7 @@ export function AdminEmployees() {
     };
   };
 
-  const handleAddDocSubmit = async () => {
+  const handleAddDocSubmit = () => {
     const filesToProcess = addDocFiles.length > 0 ? addDocFiles : addDocFile ? [addDocFile] : [];
     const effectiveTitle =
       docTitle.trim() ||
@@ -386,22 +372,87 @@ export function AdminEmployees() {
       return;
     }
 
-    setIsSavingDoc(true);
-    try {
-      let fileUrl = '';
-      let dataUrl = '';
-      let fileName = '';
-      let fileSize: number | undefined = undefined;
-      let fileType: string | undefined = undefined;
-      // Parallel concurrent upload instead of sequential blocking FileReader loop
-      const uploadedAtIso = new Date().toISOString();
-      const processedFiles: TraineeDocumentFile[] = await Promise.all(
+    const uploadedAtIso = new Date().toISOString();
+    const maxBytes = docMaxSizeMB * 1024 * 1024;
+    const targetEmp = docTargetAudience === 'all' ? 'all' : (docTargetAudience.startsWith('course:') ? 'all' : docTargetAudience);
+    const targetCourse = docTargetAudience.startsWith('course:') ? docTargetAudience.replace('course:', '') : undefined;
+    const targetKeySnap = addDocTargetKey !== 'new' ? addDocTargetKey : undefined;
+    const descSnap = docDescription.trim() || `Required document added by ${currentUser?.name || 'OJT Instructor'}.`;
+    const notesSnap = docNotes.trim();
+    const dueSnap = docDueDate;
+    const aySnap = selectedYear === 'all' ? settings.activeAcademicYear : selectedYear;
+    const allowedTypesSnap = [...docAllowedTypes];
+
+    // 1. Optimistic file entries (< 2ms) so UI closes immediately without blocking on Storage upload
+    const optimisticFiles: TraineeDocumentFile[] = filesToProcess.map((f, i) => {
+      const previewUrl = URL.createObjectURL(f);
+      return {
+        id: `inst-tpl-${Date.now()}-${i}`,
+        name: f.name,
+        size: f.size,
+        dataUrl: previewUrl,
+        fileUrl: previewUrl,
+        fileType: f.type || 'application/pdf',
+        uploadedAt: uploadedAtIso,
+      };
+    });
+
+    const primaryOpt = optimisticFiles[0];
+    const optFileName =
+      optimisticFiles.length > 1
+        ? `${optimisticFiles.length} Files (${primaryOpt.name})`
+        : primaryOpt?.name || '';
+    const optFileSize = optimisticFiles.reduce((s, f) => s + (Number(f.size) || 0), 0) || undefined;
+    const optFileType = primaryOpt?.fileType || (optimisticFiles.length > 0 ? 'application/pdf' : undefined);
+    const optUrl = primaryOpt?.fileUrl || primaryOpt?.dataUrl || '';
+
+    const created = addRequiredDocument(targetEmp, {
+      title: effectiveTitle,
+      description: descSnap,
+      notes: notesSnap,
+      dueDate: dueSnap,
+      required: true,
+      academicYear: aySnap,
+      fileUrl: optUrl,
+      dataUrl: optUrl,
+      fileName: optFileName,
+      fileSize: optFileSize,
+      fileType: optFileType,
+      files: optimisticFiles.length > 0 ? optimisticFiles : undefined,
+      uploadedBy: currentUser?.name || 'Instructor',
+      instructorId: currentUser?.id,
+      templateUrl: optUrl,
+      templateName: optFileName,
+      targetRequirementKey: targetKeySnap,
+      maxFileSize: maxBytes,
+      allowedFileTypes: allowedTypesSnap,
+      targetCourse,
+    });
+
+    // Close modal & reset fields immediately with 0ms delay
+    toast.success(`"${created.title}" published! Synced automatically to registered trainees.`);
+    setShowAddDocModal(false);
+    setIsSavingDoc(false);
+    setDocTitle('');
+    setDocDescription('');
+    setDocNotes('');
+    setDocDueDate('');
+    setAddDocFile(null);
+    setAddDocFiles([]);
+    setAddDocTargetKey('new');
+    setDocAllowedTypes(['.pdf', '.docx', '.png', '.jpg']);
+    setDocMaxSizeMB(10);
+    setDocTargetAudience('all');
+
+    // 2. Upload any attached template files in background & patch HTTPS URLs once ready
+    if (filesToProcess.length > 0) {
+      void Promise.all(
         filesToProcess.map(async (f, i) => {
           let fRemoteUrl = '';
           try {
             const u = await uploadDocumentToStorage(
               'instructor_templates',
-              addDocTargetKey === 'new' ? `custom_${Date.now()}_${i}` : `${addDocTargetKey}_${i}`,
+              targetKeySnap ? `${targetKeySnap}_${i}` : `custom_${Date.now()}_${i}`,
               f,
               f.name
             );
@@ -420,95 +471,48 @@ export function AdminEmployees() {
             });
           }
 
-          const resolvedUrl = fRemoteUrl || fallbackB64 || URL.createObjectURL(f);
+          const resolvedUrl = fRemoteUrl || fallbackB64 || optimisticFiles[i].fileUrl || '';
           return {
-            id: `inst-tpl-${Date.now()}-${i}`,
-            name: f.name,
-            size: f.size,
+            ...optimisticFiles[i],
             dataUrl: resolvedUrl,
             fileUrl: resolvedUrl,
-            fileType: f.type || 'application/pdf',
-            uploadedAt: uploadedAtIso,
           };
         })
-      );
-
-      if (processedFiles.length > 0) {
+      ).then((processedFiles) => {
         const primary = processedFiles[0];
-        fileName =
+        const finalUrl = primary?.fileUrl || primary?.dataUrl || '';
+        const finalName =
           processedFiles.length > 1
             ? `${processedFiles.length} Files (${primary.name})`
-            : primary.name;
-        fileSize = processedFiles.reduce((s, f) => s + (Number(f.size) || 0), 0);
-        fileType = primary.fileType || 'application/pdf';
-        dataUrl = primary.dataUrl || '';
-        fileUrl = primary.fileUrl || primary.dataUrl || '';
-      }
+            : primary?.name || optFileName;
 
-      const finalUrl = fileUrl || dataUrl;
+        if (targetKeySnap && (finalUrl || processedFiles.length > 0)) {
+          try {
+            localStorage.setItem(
+              `ojt_template_${targetKeySnap}`,
+              JSON.stringify({
+                name: finalName,
+                url: finalUrl,
+                size: optFileSize || 0,
+                notes: notesSnap || descSnap,
+                files: processedFiles,
+                uploadedAt: new Date().toISOString(),
+              })
+            );
+          } catch {}
+        }
 
-      if (addDocTargetKey && addDocTargetKey !== 'new' && (finalUrl || processedFiles.length > 0)) {
-        localStorage.setItem(
-          `ojt_template_${addDocTargetKey}`,
-          JSON.stringify({
-            name: fileName,
-            url: finalUrl,
-            size: fileSize || 0,
-            notes: docNotes || docDescription,
-            files: processedFiles,
-            uploadedAt: new Date().toISOString(),
-          })
-        );
-      }
-
-      const maxBytes = docMaxSizeMB * 1024 * 1024;
-      const targetEmp = docTargetAudience === 'all' ? 'all' : (docTargetAudience.startsWith('course:') ? 'all' : docTargetAudience);
-      const targetCourse = docTargetAudience.startsWith('course:') ? docTargetAudience.replace('course:', '') : undefined;
-
-      const created = addRequiredDocument(targetEmp, {
-        title: effectiveTitle,
-        description: docDescription.trim() || `Required document added by ${currentUser?.name || 'OJT Instructor'}.`,
-        notes: docNotes.trim(),
-        dueDate: docDueDate,
-        required: true,
-        academicYear: selectedYear === 'all' ? settings.activeAcademicYear : selectedYear,
-        fileUrl: finalUrl,
-        dataUrl: dataUrl,
-        fileName: fileName,
-        fileSize: fileSize,
-        fileType: fileType,
-        files: processedFiles.length > 0 ? processedFiles : undefined,
-        uploadedBy: currentUser?.name || 'Instructor',
-        instructorId: currentUser?.id,
-        templateUrl: finalUrl,
-        templateName: fileName,
-        targetRequirementKey: addDocTargetKey !== 'new' ? addDocTargetKey : undefined,
-        maxFileSize: maxBytes,
-        allowedFileTypes: docAllowedTypes,
-        targetCourse: targetCourse,
+        updateRequiredDocument(created.id, {
+          fileUrl: finalUrl,
+          dataUrl: finalUrl,
+          templateUrl: finalUrl,
+          files: processedFiles,
+        });
       });
-
-      toast.success(`"${created.title}" published! It is now automatically in the trainees' accounts.`);
-      setShowAddDocModal(false);
-      setDocTitle('');
-      setDocDescription('');
-      setDocNotes('');
-      setDocDueDate('');
-      setAddDocFile(null);
-      setAddDocFiles([]);
-      setAddDocTargetKey('new');
-      setDocAllowedTypes(['.pdf', '.docx', '.png', '.jpg']);
-      setDocMaxSizeMB(10);
-      setDocTargetAudience('all');
-    } catch (err: any) {
-      console.error('Failed to add document requirement:', err);
-      toast.error('Failed to create requirement: ' + (err?.message || 'Unknown error'));
-    } finally {
-      setIsSavingDoc(false);
     }
   };
 
-  const handleBatchUploadSubmit = async () => {
+  const handleBatchUploadSubmit = () => {
     if (batchDocFiles.length === 0) {
       toast.error('Please add at least one template file.');
       return;
@@ -518,65 +522,72 @@ export function AdminEmployees() {
     setShowBatchUploadModal(false);
     setBatchDocFiles([]);
     setIsUploadingBatch(false);
-    toast.success(`Uploading & publishing ${batchSnapshot.length} document requirement(s)...`);
 
-    try {
-      await Promise.all(
-        batchSnapshot.map(async (item) => {
-          let remoteUrl = '';
+    // Publish all entries synchronously with optimistic preview URLs (< 5ms)
+    const createdPairs = batchSnapshot.map((item) => {
+      const previewUrl = URL.createObjectURL(item.file);
+      const created = addRequiredDocument('all', {
+        title: item.title,
+        description: item.description,
+        notes: item.notes,
+        dueDate: item.dueDate,
+        required: true,
+        academicYear: selectedYear === 'all' ? settings.activeAcademicYear : selectedYear,
+        fileUrl: previewUrl,
+        dataUrl: previewUrl,
+        fileName: item.file.name,
+        fileSize: item.size,
+        fileType: item.file.type || 'application/pdf',
+        uploadedBy: currentUser?.name || 'Instructor',
+        templateUrl: previewUrl,
+        templateName: item.file.name,
+        targetRequirementKey: item.targetKey !== 'new' ? item.targetKey : undefined,
+        maxFileSize: 10 * 1024 * 1024,
+        allowedFileTypes: ['.pdf', '.docx', '.png', '.jpg'],
+      });
+      return { item, createdId: created.id, previewUrl };
+    });
+
+    toast.success(`Published ${batchSnapshot.length} document requirement(s) to trainees!`);
+
+    void Promise.all(
+      createdPairs.map(async ({ item, createdId, previewUrl }) => {
+        let remoteUrl = '';
+        try {
+          const u = await uploadDocumentToStorage(
+            'instructor_templates',
+            item.targetKey || `batch_${Date.now()}`,
+            item.file,
+            item.file.name
+          );
+          if (u && u.startsWith('http')) remoteUrl = u;
+        } catch {}
+
+        const finalUrl = remoteUrl || previewUrl;
+        if (item.targetKey && item.targetKey !== 'new') {
           try {
-            const u = await uploadDocumentToStorage(
-              'instructor_templates',
-              item.targetKey || `batch_${Date.now()}`,
-              item.file,
-              item.file.name
+            localStorage.setItem(
+              `ojt_template_${item.targetKey}`,
+              JSON.stringify({
+                name: item.file.name,
+                url: finalUrl,
+                size: item.size,
+                notes: item.notes || item.description,
+                uploadedAt: new Date().toISOString(),
+              })
             );
-            if (u && u.startsWith('http')) remoteUrl = u;
           } catch {}
+        }
 
-          const finalUrl = remoteUrl || URL.createObjectURL(item.file);
-
-          if (item.targetKey && item.targetKey !== 'new') {
-            try {
-              localStorage.setItem(
-                `ojt_template_${item.targetKey}`,
-                JSON.stringify({
-                  name: item.file.name,
-                  url: finalUrl,
-                  size: item.size,
-                  notes: item.notes || item.description,
-                  uploadedAt: new Date().toISOString(),
-                })
-              );
-            } catch {}
-          }
-
-          addRequiredDocument('all', {
-            title: item.title,
-            description: item.description,
-            notes: item.notes,
-            dueDate: item.dueDate,
-            required: true,
-            academicYear: selectedYear === 'all' ? settings.activeAcademicYear : selectedYear,
+        if (remoteUrl) {
+          updateRequiredDocument(createdId, {
             fileUrl: finalUrl,
             dataUrl: finalUrl,
-            fileName: item.file.name,
-            fileSize: item.size,
-            fileType: item.file.type || 'application/pdf',
-            uploadedBy: currentUser?.name || 'Instructor',
             templateUrl: finalUrl,
-            templateName: item.file.name,
-            targetRequirementKey: item.targetKey !== 'new' ? item.targetKey : undefined,
-            maxFileSize: 10 * 1024 * 1024,
-            allowedFileTypes: ['.pdf', '.docx', '.png', '.jpg'],
           });
-        })
-      );
-      toast.success(`Successfully published ${batchSnapshot.length} document requirements/templates!`);
-    } catch (err: any) {
-      console.error('Batch upload error:', err);
-      toast.error('Batch upload failed: ' + (err?.message || 'Error'));
-    }
+        }
+      })
+    );
   };
 
   const getStandardDocTemplate = (docKey: string, docTitle?: string) => {
@@ -3915,601 +3926,6 @@ export function AdminEmployees() {
           renderEmployeeSection(activeCategoryTab, groupConfig[activeCategoryTab].title)
         )}
       </div>
-
-      {/* Batch Upload Documents / Templates Modal */}
-      <AnimatePresence>
-        {showBatchUploadModal && (
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white rounded-3xl p-6 w-full max-w-3xl shadow-2xl border border-gray-100 flex flex-col max-h-[90vh]"
-            >
-              <div className="flex items-center justify-between border-b border-gray-100 pb-3 shrink-0">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-2xl bg-indigo-50 text-indigo-700 flex items-center justify-center font-bold">
-                    <Upload size={20} />
-                  </div>
-                  <div>
-                    <h3 className="text-base font-bold text-gray-900">Upload Multiple Documents & Templates</h3>
-                    <p className="text-xs text-gray-500">Distribute official guidelines, blank forms, and contracts for trainees to pass.</p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!isUploadingBatch) {
-                      setShowBatchUploadModal(false);
-                      setBatchDocFiles([]);
-                    }
-                  }}
-                  disabled={isUploadingBatch}
-                  className="p-1.5 text-gray-400 hover:text-gray-600 rounded-lg cursor-pointer"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-
-              {/* Modal Body */}
-              <div className="flex-1 overflow-y-auto py-4 space-y-4">
-                {/* Drag-and-drop / Multi-file Selector */}
-                <div className="border-2 border-dashed border-indigo-200 hover:border-indigo-400 bg-indigo-50/30 hover:bg-indigo-50/60 rounded-2xl p-6 text-center transition-all">
-                  <input
-                    type="file"
-                    id="batch-doc-input"
-                    multiple
-                    accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg,.webp"
-                    className="hidden"
-                    onChange={(e) => {
-                      const files = Array.from(e.target.files || []);
-                      if (files.length === 0) return;
-
-                      const detectKey = (name: string): string => {
-                        const s = name.toLowerCase();
-                        if (s.includes('agreement') || s.includes('contract')) return 'internshipAgreement';
-                        if (s.includes('moa') || s.includes('memorandum')) return 'moa';
-                        if (s.includes('consent') || s.includes('parent') || s.includes('guardian')) return 'consent';
-                        if (s.includes('training') || s.includes('plan') || s.includes('internship_plan')) return 'trainingPlan';
-                        if (s.includes('pledge') || s.includes('conduct')) return 'pledgeOfConduct';
-                        if (s.includes('medical') || s.includes('health') || s.includes('clearance')) return 'medical';
-                        if (s.includes('application') || s.includes('apply')) return 'application';
-                        if (s.includes('resume') || s.includes('cv') || s.includes('curriculum')) return 'resume';
-                        if (s.includes('enrol') || s.includes('enroll') || s.includes('registration') || s.includes('cor')) return 'enrolmentForm';
-                        if (s.includes('endorse') || s.includes('acceptance')) return 'endorsement';
-                        return 'new';
-                      };
-
-                      const newItems = files.map((file) => {
-                        const targetKey = detectKey(file.name);
-                        const matchedStd = REQUIRED_TRAINEE_DOCUMENTS.find((d) => d.key === targetKey);
-                        const cleanTitle = matchedStd
-                          ? matchedStd.title
-                          : file.name.replace(/\.[^/.]+$/, '').replace(/[_-]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-                        return {
-                          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-                          file,
-                          title: cleanTitle,
-                          targetKey,
-                          description: matchedStd ? matchedStd.desc : 'Official requirement uploaded by OJT Instructor.',
-                          notes: 'Please review, fill out, and submit your completed document.',
-                          dueDate: 'Prior to Deployment',
-                          size: file.size,
-                        };
-                      });
-
-                      setBatchDocFiles((prev) => [...prev, ...newItems]);
-                      e.target.value = '';
-                    }}
-                  />
-                  <label htmlFor="batch-doc-input" className="cursor-pointer block">
-                    <div className="w-12 h-12 rounded-2xl bg-indigo-100 text-indigo-700 mx-auto flex items-center justify-center mb-2.5 shadow-xs">
-                      <Upload size={22} />
-                    </div>
-                    <p className="text-sm font-bold text-gray-800">
-                      Click to choose files or drag & drop multiple documents here
-                    </p>
-                    <p className="text-xs text-gray-500 mt-1">
-                      Upload PDF, Word (DOC/DOCX), Excel, or image templates (e.g. MOA, Medical Clearance, Agreements)
-                    </p>
-                    <span className="inline-block mt-3 px-3 py-1 bg-white border border-indigo-200 text-indigo-700 rounded-lg text-xs font-semibold shadow-2xs">
-                      + Browse Documents (Select Multiple)
-                    </span>
-                  </label>
-                </div>
-
-                {/* Selected Files List */}
-                {batchDocFiles.length > 0 && (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-gray-700">
-                        {batchDocFiles.length} Document{batchDocFiles.length > 1 ? 's' : ''} Ready for Distribution
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setBatchDocFiles([])}
-                        className="text-[11px] text-red-500 hover:text-red-700 font-semibold cursor-pointer"
-                      >
-                        Clear All
-                      </button>
-                    </div>
-
-                    {batchDocFiles.map((item, idx) => (
-                      <div
-                        key={item.id}
-                        className="p-3.5 bg-gray-50/80 rounded-2xl border border-gray-200/80 space-y-3"
-                      >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span className="w-6 h-6 rounded-lg bg-indigo-600 text-white font-bold text-xs flex items-center justify-center shrink-0">
-                              {idx + 1}
-                            </span>
-                            <div className="min-w-0">
-                              <p className="text-xs font-bold text-gray-900 truncate" title={item.file.name}>
-                                {item.file.name}
-                              </p>
-                              <span className="text-[10px] text-gray-500 font-mono">
-                                {(item.file.size / 1024).toFixed(1)} KB • {item.file.type || 'Document'}
-                              </span>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => setBatchDocFiles((prev) => prev.filter((x) => x.id !== item.id))}
-                            className="p-1 text-gray-400 hover:text-red-500 rounded-lg transition-colors cursor-pointer"
-                            title="Remove file"
-                          >
-                            <Trash2 size={15} />
-                          </button>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          <div>
-                            <label className="text-[11px] font-semibold text-gray-700 block mb-0.5">
-                              Document Title *
-                            </label>
-                            <input
-                              type="text"
-                              value={item.title}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setBatchDocFiles((prev) =>
-                                  prev.map((x) => (x.id === item.id ? { ...x, title: val } : x))
-                                );
-                              }}
-                              className="w-full px-2.5 py-1.5 text-xs border border-gray-200 rounded-lg focus:ring-1 focus:ring-indigo-500 bg-white"
-                              placeholder="Title"
-                            />
-                          </div>
-
-                          <div>
-                            <label className="text-[11px] font-semibold text-gray-700 block mb-0.5">
-                              Requirement Target
-                            </label>
-                            <select
-                              value={item.targetKey}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                const std = REQUIRED_TRAINEE_DOCUMENTS.find((d) => d.key === val);
-                                setBatchDocFiles((prev) =>
-                                  prev.map((x) =>
-                                    x.id === item.id
-                                      ? {
-                                          ...x,
-                                          targetKey: val,
-                                          title: std ? std.title : x.title,
-                                          description: std ? std.desc : x.description,
-                                        }
-                                      : x
-                                  )
-                                );
-                              }}
-                              className="w-full px-2.5 py-1.5 text-xs border border-gray-200 rounded-lg focus:ring-1 focus:ring-indigo-500 bg-white"
-                            >
-                              <option value="new">✨ New Custom Requirement</option>
-                              <optgroup label="Attach to 10 Standard Requirements">
-                                {REQUIRED_TRAINEE_DOCUMENTS.map((req) => (
-                                  <option key={req.key} value={req.key}>
-                                    {req.num}. {req.title}
-                                  </option>
-                                ))}
-                              </optgroup>
-                            </select>
-                          </div>
-
-                          <div>
-                            <label className="text-[11px] font-semibold text-gray-700 block mb-0.5">
-                              Trainee Guidance / Instructions
-                            </label>
-                            <input
-                              type="text"
-                              value={item.description}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setBatchDocFiles((prev) =>
-                                  prev.map((x) => (x.id === item.id ? { ...x, description: val } : x))
-                                );
-                              }}
-                              placeholder="What should trainees do with this?"
-                              className="w-full px-2.5 py-1.5 text-xs border border-gray-200 rounded-lg focus:ring-1 focus:ring-indigo-500 bg-white"
-                            />
-                          </div>
-
-                          <div>
-                            <label className="text-[11px] font-semibold text-gray-700 block mb-0.5">
-                              Due Date / Milestone
-                            </label>
-                            <input
-                              type="text"
-                              value={item.dueDate}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setBatchDocFiles((prev) =>
-                                  prev.map((x) => (x.id === item.id ? { ...x, dueDate: val } : x))
-                                );
-                              }}
-                              placeholder="e.g. Prior to Deployment"
-                              className="w-full px-2.5 py-1.5 text-xs border border-gray-200 rounded-lg focus:ring-1 focus:ring-indigo-500 bg-white"
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Footer */}
-              <div className="flex items-center justify-between pt-3 border-t border-gray-100 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowBatchUploadModal(false);
-                    setBatchDocFiles([]);
-                  }}
-                  disabled={isUploadingBatch}
-                  className="px-4 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-100 rounded-xl transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-
-                <button
-                  type="button"
-                  disabled={batchDocFiles.length === 0 || isUploadingBatch}
-                  onClick={async () => {
-                    if (batchDocFiles.length === 0) {
-                      toast.error('Please select at least one document to upload.');
-                      return;
-                    }
-
-                    const batchSnapshot = [...batchDocFiles];
-                    setIsUploadingBatch(false);
-                    setShowBatchUploadModal(false);
-                    setBatchDocFiles([]);
-                    toast.success(
-                      `Uploading & distributing ${batchSnapshot.length} document${batchSnapshot.length > 1 ? 's' : ''}...`
-                    );
-
-                    void Promise.all(
-                      batchSnapshot.map(async (item) => {
-                        try {
-                          let remoteUrl = '';
-                          try {
-                            const u = await uploadDocumentToStorage('instructor_templates', item.targetKey, item.file, item.file.name);
-                            if (u && u.startsWith('http')) remoteUrl = u;
-                          } catch {}
-
-                          const finalUrl = remoteUrl || URL.createObjectURL(item.file);
-
-                          addRequiredDocument('all', {
-                            title: item.title.trim(),
-                            description: item.description.trim(),
-                            notes: item.notes.trim(),
-                            dueDate: item.dueDate.trim() || 'Prior to Deployment',
-                            required: true,
-                            academicYear: selectedYear === 'all' ? settings.activeAcademicYear : selectedYear,
-                            targetRequirementKey: item.targetKey !== 'new' ? item.targetKey : undefined,
-                            fileName: item.file.name,
-                            fileSize: item.file.size,
-                            fileType: item.file.type,
-                            dataUrl: finalUrl,
-                            fileUrl: finalUrl,
-                            templateUrl: finalUrl,
-                            templateName: item.file.name,
-                            uploadedBy: currentUser?.name || 'Instructor',
-                          });
-
-                          if (item.targetKey !== 'new') {
-                            try {
-                              localStorage.setItem(
-                                `ojt_template_${item.targetKey}`,
-                                JSON.stringify({
-                                  name: item.file.name,
-                                  fileName: item.file.name,
-                                  url: finalUrl,
-                                  dataUrl: finalUrl,
-                                  size: item.file.size,
-                                  notes: item.notes,
-                                  title: item.title,
-                                  updatedAt: new Date().toISOString(),
-                                })
-                              );
-                            } catch {}
-                          }
-                        } catch (err) {
-                          console.warn(`Failed to process ${item.file.name}:`, err);
-                        }
-                      })
-                    ).then(() => {
-                      window.dispatchEvent(new Event('storage'));
-                      window.dispatchEvent(new CustomEvent('ojt_template_updated'));
-                      toast.success(
-                        `✓ ${batchSnapshot.length} document${batchSnapshot.length > 1 ? 's' : ''} distributed to Trainees!`
-                      );
-                    });
-                  }}
-                  className="flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white rounded-xl text-xs font-bold shadow-md shadow-indigo-200 transition-all disabled:opacity-50 cursor-pointer"
-                >
-                  {isUploadingBatch ? (
-                    <>
-                      <RefreshCw size={14} className="animate-spin" /> Uploading & Distributing...
-                    </>
-                  ) : (
-                    <>
-                      <Upload size={14} /> Upload & Distribute ({batchDocFiles.length}) Document{batchDocFiles.length > 1 ? 's' : ''}
-                    </>
-                  )}
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Add Custom Required Document Modal */}
-      <AnimatePresence>
-        {showAddDocModal && (
-          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white rounded-3xl p-6 w-full max-w-lg shadow-2xl border border-gray-100 space-y-4 max-h-[90vh] overflow-y-auto"
-            >
-              <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-                <div>
-                  <h3 className="text-base font-bold text-gray-900">Add Required Document / Template</h3>
-                  <p className="text-xs text-gray-500">Provide official templates and set requirements for trainees.</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowAddDocModal(false)}
-                  className="p-1 text-gray-400 hover:text-gray-600 rounded-lg cursor-pointer"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-
-              <div className="space-y-3">
-                <div>
-                  <label className="text-xs font-semibold text-gray-700 block mb-1">Requirement Type / Target</label>
-                  <select
-                    value={addDocTargetKey}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setAddDocTargetKey(val);
-                      if (val !== 'new') {
-                        const std = REQUIRED_TRAINEE_DOCUMENTS.find((d) => d.key === val);
-                        if (std) {
-                          setDocTitle(std.title);
-                          setDocDescription(std.desc);
-                        }
-                      }
-                    }}
-                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-violet-500 focus:outline-none bg-white"
-                  >
-                    <option value="new">✨ Create as New Custom Department Requirement</option>
-                    <optgroup label="Attach Template to Standard Mandatory Requirement">
-                      {REQUIRED_TRAINEE_DOCUMENTS.map((req) => (
-                        <option key={req.key} value={req.key}>
-                          {req.num}. {req.title}
-                        </option>
-                      ))}
-                    </optgroup>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="text-xs font-semibold text-gray-700 block mb-1">Document Title *</label>
-                  <input
-                    type="text"
-                    value={docTitle}
-                    onChange={(e) => setDocTitle(e.target.value)}
-                    placeholder="e.g. Barangay Clearance, PhilHealth ID, Certificate of Good Moral"
-                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-violet-500 focus:outline-none"
-                  />
-                </div>
-
-                {/* Optional Attached File / Template */}
-                <div>
-                  <label className="text-xs font-semibold text-gray-700 block mb-1">
-                    Attach Official Document / Template File (Optional)
-                  </label>
-                  {addDocFile ? (
-                    <div className="p-3 bg-violet-50/80 rounded-xl border border-violet-200 flex items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <FileText size={16} className="text-violet-600 shrink-0" />
-                        <div className="min-w-0">
-                          <p className="font-bold text-violet-950 truncate">{addDocFile.name}</p>
-                          <p className="text-[10px] text-violet-700">{(addDocFile.size / 1024).toFixed(1)} KB</p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setAddDocFile(null)}
-                        className="p-1 text-red-500 hover:bg-red-50 rounded-lg cursor-pointer"
-                        title="Remove file"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-                  ) : (
-                    <label
-                      htmlFor="single-add-file"
-                      className="border border-dashed border-gray-300 hover:border-violet-400 bg-gray-50/50 hover:bg-violet-50/40 rounded-xl p-3.5 text-center cursor-pointer block transition-colors"
-                    >
-                      <input
-                        type="file"
-                        id="single-add-file"
-                        accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg,.webp"
-                        className="hidden"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (f) {
-                            setAddDocFile(f);
-                            if (!docTitle) {
-                              setDocTitle(f.name.replace(/\.[^/.]+$/, '').replace(/[_-]/g, ' '));
-                            }
-                          }
-                          e.target.value = '';
-                        }}
-                      />
-                      <Upload size={18} className="mx-auto text-violet-600 mb-1" />
-                      <p className="text-xs font-semibold text-gray-700">Click to attach guide / form template</p>
-                      <p className="text-[10px] text-gray-400">PDF, Word, Excel, or Image (Max 25MB)</p>
-                    </label>
-                  )}
-                </div>
-
-                <div>
-                  <label className="text-xs font-semibold text-gray-700 block mb-1">Description / Instructions</label>
-                  <textarea
-                    rows={2}
-                    value={docDescription}
-                    onChange={(e) => setDocDescription(e.target.value)}
-                    placeholder="Describe what the student needs to submit (e.g. Photocopy or clear photo with official stamp)"
-                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-violet-500 focus:outline-none resize-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-xs font-semibold text-gray-700 block mb-1">Special Notes / Requirements</label>
-                  <input
-                    type="text"
-                    value={docNotes}
-                    onChange={(e) => setDocNotes(e.target.value)}
-                    placeholder="e.g. Must be certified true copy or verified by OJT Coordinator"
-                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-violet-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-xs font-semibold text-gray-700 block mb-1">Due Date / Milestone</label>
-                  <input
-                    type="text"
-                    value={docDueDate}
-                    onChange={(e) => setDocDueDate(e.target.value)}
-                    placeholder="e.g. Prior to HTE Deployment or specify date"
-                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-violet-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-gray-100">
-                <button
-                  type="button"
-                  onClick={() => setShowAddDocModal(false)}
-                  className="px-4 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-100 rounded-xl transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (!docTitle.trim()) {
-                      toast.error('Document title is required');
-                      return;
-                    }
-
-                    let fileDataUrl: string | undefined;
-                    let fileRemoteUrl: string | undefined;
-
-                    const fileSnap = addDocFile;
-                    const titleSnap = docTitle.trim();
-                    const descSnap = docDescription.trim();
-                    const notesSnap = docNotes.trim();
-                    const dueSnap = docDueDate.trim() || 'Prior to Deployment';
-                    const targetKeySnap = addDocTargetKey;
-                    const aySnap = selectedYear === 'all' ? settings.activeAcademicYear : selectedYear;
-                    const previewUrl = fileSnap ? URL.createObjectURL(fileSnap) : '';
-
-                    // Close modal & add requirement immediately (< 15ms)
-                    setDocTitle('');
-                    setDocDescription('');
-                    setDocNotes('');
-                    setDocDueDate('');
-                    setAddDocFile(null);
-                    setAddDocTargetKey('new');
-                    setShowAddDocModal(false);
-                    toast.success('Document requirement saved! Trainees can now download and submit this credential.');
-
-                    void (async () => {
-                      let workingUrl = previewUrl;
-                      if (fileSnap) {
-                        try {
-                          const u = await uploadDocumentToStorage('instructor_templates', targetKeySnap, fileSnap, fileSnap.name);
-                          if (u && u.startsWith('http')) workingUrl = u;
-                        } catch {}
-                      }
-
-                      addRequiredDocument('all', {
-                        title: titleSnap,
-                        description: descSnap,
-                        notes: notesSnap,
-                        dueDate: dueSnap,
-                        required: true,
-                        academicYear: aySnap,
-                        targetRequirementKey: targetKeySnap !== 'new' ? targetKeySnap : undefined,
-                        fileName: fileSnap?.name,
-                        fileSize: fileSnap?.size,
-                        fileType: fileSnap?.type,
-                        dataUrl: workingUrl,
-                        fileUrl: workingUrl,
-                        templateUrl: workingUrl,
-                        templateName: fileSnap?.name,
-                        uploadedBy: currentUser?.name || 'Instructor',
-                      });
-
-                      if (targetKeySnap !== 'new' && (workingUrl || fileSnap)) {
-                        try {
-                          localStorage.setItem(
-                            `ojt_template_${targetKeySnap}`,
-                            JSON.stringify({
-                              name: fileSnap?.name || `${titleSnap}.pdf`,
-                              fileName: fileSnap?.name || `${titleSnap}.pdf`,
-                              url: workingUrl,
-                              dataUrl: workingUrl,
-                              size: fileSnap?.size,
-                              notes: notesSnap,
-                              title: titleSnap,
-                              updatedAt: new Date().toISOString(),
-                            })
-                          );
-                        } catch {}
-                        window.dispatchEvent(new Event('storage'));
-                        window.dispatchEvent(new CustomEvent('ojt_template_updated'));
-                      }
-                    })();
-                  }}
-                  className="px-5 py-2 bg-violet-600 hover:bg-violet-700 text-white rounded-xl text-xs font-bold shadow-md shadow-violet-200 transition-all cursor-pointer"
-                >
-                  Save Required Document
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
 
       {/* Modal */}
       <AnimatePresence>

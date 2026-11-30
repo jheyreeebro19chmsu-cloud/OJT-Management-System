@@ -129,9 +129,10 @@ function enrichRecordWithSlots(row) {
     amDeparture = safeTimeOut;
   }
 
-  // If amDeparture was erroneously recorded during afternoon / evening, shift it to pmDeparture
+  // Only shift amDeparture >= 1:00 PM when it came from legacy fallback, never when explicitly recorded as AM Out
+  const hasExplicitAmOut = Boolean(slots.amDeparture || slots.amDepartureFaceVerified || pmArrival || pmDeparture);
   const amOutMins = parseTimeToMinutes(amDeparture);
-  if (amOutMins !== null && amOutMins >= 13 * 60 && !pmDeparture) {
+  if (!hasExplicitAmOut && amOutMins !== null && amOutMins >= 13 * 60 && !pmDeparture) {
     pmDeparture = amDeparture;
     amDeparture = undefined;
   }

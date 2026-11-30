@@ -502,9 +502,22 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
         let recPmIn = r.pmArrival || (slotNotes as any).pmArrival;
         let recPmOut = r.pmDeparture || (slotNotes as any).pmDeparture;
 
-        // Guard: PM departure must be >= 12:00 PM (reject stale morning punches like 7:24 AM in PM Out)
-        const pmOutCheckMins = recPmOut ? parseTimeToMinutes(recPmOut) : null;
-        if (pmOutCheckMins !== null && pmOutCheckMins < 12 * 60) {
+        const isExplicitAmOut = Boolean(
+          r.amDepartureFaceVerified ||
+          (slotNotes as any).amDepartureFaceVerified ||
+          (slotNotes as any).amDeparture ||
+          recPmIn ||
+          recPmOut
+        );
+        const isExplicitPmOut = Boolean(
+          r.pmDepartureFaceVerified ||
+          (slotNotes as any).pmDepartureFaceVerified ||
+          (slotNotes as any).pmDeparture ||
+          recPmIn
+        );
+
+        // Guard against legacy bug where morning arrival was mirrored into pmDeparture without an actual PM punch
+        if (recPmOut && !isExplicitPmOut && recPmOut === recAmIn) {
           recPmOut = undefined;
         }
 
@@ -518,7 +531,7 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
         }
 
         const amOutMins = recAmOut ? parseTimeToMinutes(recAmOut) : null;
-        if (amOutMins !== null && amOutMins >= 13 * 60) {
+        if (!isExplicitAmOut && amOutMins !== null && amOutMins >= 13 * 60) {
           if (!recPmOut) recPmOut = recAmOut;
           recAmOut = undefined;
         }
@@ -691,8 +704,8 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
       const cleanCustomPmOut = (() => {
         const raw = custom?.pmDeparture?.trim() || '';
         if (!raw) return '';
-        const mins = parseTimeToMinutes(raw);
-        return mins !== null && mins < 12 * 60 ? '' : raw;
+        if (raw === (custom?.amArrival?.trim() || '') && !custom?.pmArrival?.trim()) return '';
+        return raw;
       })();
       const finalAmIn = autoAmIn || custom?.amArrival?.trim() || '';
       const finalAmOut = autoAmOut || custom?.amDeparture?.trim() || '';

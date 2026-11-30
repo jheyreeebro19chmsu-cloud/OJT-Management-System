@@ -1982,10 +1982,24 @@ export async function resolveEmployeeUuid(empIdOrCode?: string): Promise<string 
   return null;
 }
 
+const _timeRecordWriteChains = new Map<string, Promise<any>>();
+
+function enqueueTimeRecordWrite<T>(empKey: string | undefined, dateKey: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const k = `${String(empKey || 'any').toLowerCase().trim()}_${String(dateKey || 'any').split('T')[0].trim()}`;
+  const prev = _timeRecordWriteChains.get(k) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  _timeRecordWriteChains.set(k, next);
+  return next;
+}
+
 export async function createTimeRecord(record: Omit<TimeRecord, 'id'>): Promise<TimeRecord | null> {
   if (!record?.employeeId || /^(emp-\d+|demo-|mock-|seed-)/i.test(String(record.employeeId).trim())) {
     return null;
   }
+  return enqueueTimeRecordWrite(record.employeeId, record.date, () => _createTimeRecordImpl(record));
+}
+
+async function _createTimeRecordImpl(record: Omit<TimeRecord, 'id'>): Promise<TimeRecord | null> {
 
   // 1. Primary path: Fast server-side proxy using service role key (bypasses RLS)
   if (typeof window !== 'undefined') {
@@ -2118,6 +2132,10 @@ export async function createTimeRecord(record: Omit<TimeRecord, 'id'>): Promise<
 
 export async function updateTimeRecord(id: string, updates: Partial<TimeRecord>): Promise<boolean> {
   if (!isSupabaseConfigured()) return false;
+  return enqueueTimeRecordWrite(updates.employeeId || id, updates.date, () => _updateTimeRecordImpl(id, updates));
+}
+
+async function _updateTimeRecordImpl(id: string, updates: Partial<TimeRecord>): Promise<boolean> {
 
   const supabaseUpdates: any = {};
   if (updates.timeIn !== undefined) supabaseUpdates.time_in = updates.timeIn;
@@ -4240,24 +4258,36 @@ export function transformSupabaseTimeRecord(data: any): TimeRecord {
   const slotData = extractSlotNotes(data.notes);
   const cleanNotes = (data.notes || '').replace(/\s*\[slots:.*?\]/g, '').trim() || undefined;
 
-  let amArrival = slotData.amArrival || data.am_arrival || undefined;
-  let amDeparture = slotData.amDeparture || data.am_departure || undefined;
-  let pmArrival = slotData.pmArrival || data.pm_arrival || undefined;
-  let pmDeparture = slotData.pmDeparture || data.pm_departure || undefined;
+  const rawTimeIn = data.time_in ?? data.timeIn;
+  const rawTimeOut = data.time_out ?? data.timeOut;
+
+  let amArrival = slotData.amArrival || data.am_arrival || data.amArrival || undefined;
+  let amDeparture = slotData.amDeparture || data.am_departure || data.amDeparture || undefined;
+  let pmArrival = slotData.pmArrival || data.pm_arrival || data.pmArrival || undefined;
+  let pmDeparture = slotData.pmDeparture || data.pm_departure || data.pmDeparture || undefined;
+
+  const hasExplicitAmOut = Boolean(
+    slotData.amDeparture ||
+    slotData.amDepartureFaceVerified ||
+    data.amDepartureFaceVerified ||
+    data.am_departure_face_verified ||
+    pmArrival ||
+    pmDeparture
+  );
 
   // Dual Fallback: If slots are not explicitly specified in slotData or columns, infer from time_in / time_out
-  if (!amArrival && !pmArrival && data.time_in) {
-    const mins = parseTimeToMinutes(data.time_in);
+  if (!amArrival && !pmArrival && rawTimeIn) {
+    const mins = parseTimeToMinutes(rawTimeIn);
     if (mins !== null) {
       if (mins < 12 * 60) {
-        amArrival = data.time_in;
+        amArrival = rawTimeIn;
       } else {
-        pmArrival = data.time_in;
+        pmArrival = rawTimeIn;
       }
     }
   }
 
-  const safeTimeOut = data.time_out && data.time_out !== data.time_in ? data.time_out : undefined;
+  const safeTimeOut = rawTimeOut && rawTimeOut !== rawTimeIn ? rawTimeOut : undefined;
 
   if (!amDeparture && !pmDeparture && safeTimeOut) {
     const mins = parseTimeToMinutes(safeTimeOut);
@@ -4276,9 +4306,9 @@ export function transformSupabaseTimeRecord(data: any): TimeRecord {
     }
   }
 
-  // Re-align if amDeparture was erroneously recorded during afternoon / evening
+  // Only shift amDeparture >= 1:00 PM when it came from legacy fallback, never when explicitly recorded as AM Out
   const amOutMins = amDeparture ? parseTimeToMinutes(amDeparture) : null;
-  if (amOutMins !== null && amOutMins >= 13 * 60) {
+  if (!hasExplicitAmOut && amOutMins !== null && amOutMins >= 13 * 60) {
     if (!pmDeparture) pmDeparture = amDeparture;
     amDeparture = undefined;
   }
@@ -4295,29 +4325,29 @@ export function transformSupabaseTimeRecord(data: any): TimeRecord {
     id: data.id,
     employeeId: data.employee_id || data.employeeId || data.employeeID || data.employee_Id || data.userId || data.user_id || '',
     date: data.date ? String(data.date).split('T')[0].split(' ')[0].trim() : data.date,
-    timeIn: data.time_in ?? data.timeIn,
-    timeOut: data.time_out ?? data.timeOut,
+    timeIn: rawTimeIn,
+    timeOut: rawTimeOut,
     amArrival,
     amDeparture,
     pmArrival,
     pmDeparture,
-    amArrivalFaceVerified: slotData.amArrivalFaceVerified ?? data.am_arrival_face_verified ?? (amArrival ? data.time_in_face_verified : undefined),
-    amDepartureFaceVerified: slotData.amDepartureFaceVerified ?? data.am_departure_face_verified ?? (amDeparture ? data.time_out_face_verified : undefined),
-    pmArrivalFaceVerified: slotData.pmArrivalFaceVerified ?? data.pm_arrival_face_verified ?? (pmArrival ? data.time_in_face_verified : undefined),
-    pmDepartureFaceVerified: slotData.pmDepartureFaceVerified ?? data.pm_departure_face_verified ?? (pmDeparture ? data.time_out_face_verified : undefined),
-    amArrivalGeofenced: slotData.amArrivalGeofenced ?? data.am_arrival_geofenced ?? (amArrival ? data.time_in_geofenced : undefined),
-    amDepartureGeofenced: slotData.amDepartureGeofenced ?? data.am_departure_geofenced ?? (amDeparture ? data.time_out_geofenced : undefined),
-    pmArrivalGeofenced: slotData.pmArrivalGeofenced ?? data.pm_arrival_geofenced ?? (pmArrival ? data.time_in_geofenced : undefined),
-    pmDepartureGeofenced: slotData.pmDepartureGeofenced ?? data.pm_departure_geofenced ?? (pmDeparture ? data.time_out_geofenced : undefined),
-    timeInLocation: data.time_in_lat && data.time_in_lng ? { lat: data.time_in_lat, lng: data.time_in_lng } : undefined,
+    amArrivalFaceVerified: slotData.amArrivalFaceVerified ?? data.amArrivalFaceVerified ?? data.am_arrival_face_verified ?? (amArrival ? (data.time_in_face_verified ?? data.timeInFaceVerified) : undefined),
+    amDepartureFaceVerified: slotData.amDepartureFaceVerified ?? data.amDepartureFaceVerified ?? data.am_departure_face_verified ?? (amDeparture ? (data.time_out_face_verified ?? data.timeOutFaceVerified) : undefined),
+    pmArrivalFaceVerified: slotData.pmArrivalFaceVerified ?? data.pmArrivalFaceVerified ?? data.pm_arrival_face_verified ?? (pmArrival ? (data.time_in_face_verified ?? data.timeInFaceVerified) : undefined),
+    pmDepartureFaceVerified: slotData.pmDepartureFaceVerified ?? data.pmDepartureFaceVerified ?? data.pm_departure_face_verified ?? (pmDeparture ? (data.time_out_face_verified ?? data.timeOutFaceVerified) : undefined),
+    amArrivalGeofenced: slotData.amArrivalGeofenced ?? data.amArrivalGeofenced ?? data.am_arrival_geofenced ?? (amArrival ? (data.time_in_geofenced ?? data.timeInGeofenced) : undefined),
+    amDepartureGeofenced: slotData.amDepartureGeofenced ?? data.amDepartureGeofenced ?? data.am_departure_geofenced ?? (amDeparture ? (data.time_out_geofenced ?? data.timeOutGeofenced) : undefined),
+    pmArrivalGeofenced: slotData.pmArrivalGeofenced ?? data.pmArrivalGeofenced ?? data.pm_arrival_geofenced ?? (pmArrival ? (data.time_in_geofenced ?? data.timeInGeofenced) : undefined),
+    pmDepartureGeofenced: slotData.pmDepartureGeofenced ?? data.pmDepartureGeofenced ?? data.pm_departure_geofenced ?? (pmDeparture ? (data.time_out_geofenced ?? data.timeOutGeofenced) : undefined),
+    timeInLocation: data.timeInLocation || (data.time_in_lat && data.time_in_lng ? { lat: data.time_in_lat, lng: data.time_in_lng } : undefined),
     timeOutLocation:
-      data.time_out_lat && data.time_out_lng ? { lat: data.time_out_lat, lng: data.time_out_lng } : undefined,
-    timeInGeofenced: data.time_in_geofenced,
-    timeOutGeofenced: data.time_out_geofenced,
-    timeInFaceVerified: data.time_in_face_verified,
-    timeOutFaceVerified: data.time_out_face_verified,
-    timeInPhoto: data.time_in_photo,
-    timeOutPhoto: data.time_out_photo,
+      data.timeOutLocation || (data.time_out_lat && data.time_out_lng ? { lat: data.time_out_lat, lng: data.time_out_lng } : undefined),
+    timeInGeofenced: data.time_in_geofenced ?? data.timeInGeofenced,
+    timeOutGeofenced: data.time_out_geofenced ?? data.timeOutGeofenced,
+    timeInFaceVerified: data.time_in_face_verified ?? data.timeInFaceVerified,
+    timeOutFaceVerified: data.time_out_face_verified ?? data.timeOutFaceVerified,
+    timeInPhoto: data.time_in_photo ?? data.timeInPhoto,
+    timeOutPhoto: data.time_out_photo ?? data.timeOutPhoto,
     totalHours: (() => {
       const rawHrs =
         data.total_hours != null
@@ -4873,26 +4903,30 @@ export async function resetPasswordDirect(
 
 // ─── Departmental / Required Documents Cloud Sync ───────────────────────────
 
-export async function fetchRequiredDocumentsFromStorage(): Promise<RequiredDocument[]> {
-  if (_storesBootstrapCache.data?.requirements?.length && _storesBootstrapCache.expiresAt > Date.now()) {
+export async function fetchRequiredDocumentsFromStorage(force = false): Promise<RequiredDocument[]> {
+  if (!force && _storesBootstrapCache.data?.requirements?.length && _storesBootstrapCache.expiresAt > Date.now()) {
     return _storesBootstrapCache.data.requirements;
   }
-  // 1. Try server-side API proxy (CDN/memory cached)
+  // 1. Try server-side API proxy (supports ?fresh=1 for zero-lag post-mutation sync)
   try {
-    const apiRes = await fetch('/api/documents?action=get-requirements');
+    const url = force
+      ? `/api/documents?action=get-requirements&fresh=1&_t=${Date.now()}`
+      : '/api/documents?action=get-requirements';
+    const apiRes = await fetch(url, force ? { cache: 'no-store' } : undefined);
     if (apiRes.ok) {
       const data = await apiRes.json();
-      if (Array.isArray(data) && data.length > 0) {
+      if (Array.isArray(data)) {
         return data;
       }
     }
   } catch {}
 
-  // 2. Direct public Supabase CDN URL (without cache-busting query string!)
+  // 2. Direct public Supabase CDN URL
   try {
-    const res = await fetch(
-      'https://wooighmdckuoebsuegzz.supabase.co/storage/v1/object/public/face-photos/settings/requirements_store.json'
-    );
+    const pubUrl = force
+      ? `https://wooighmdckuoebsuegzz.supabase.co/storage/v1/object/public/face-photos/settings/requirements_store.json?t=${Date.now()}`
+      : 'https://wooighmdckuoebsuegzz.supabase.co/storage/v1/object/public/face-photos/settings/requirements_store.json';
+    const res = await fetch(pubUrl, force ? { cache: 'no-store' } : undefined);
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data)) {
@@ -4904,9 +4938,9 @@ export async function fetchRequiredDocumentsFromStorage(): Promise<RequiredDocum
   return [];
 }
 
-export async function saveRequiredDocumentsToStorage(docs: RequiredDocument[]): Promise<boolean> {
+export async function saveRequiredDocumentsToStorage(docs: RequiredDocument[], deletedId?: string): Promise<boolean> {
   _storesBootstrapCache = { data: null, expiresAt: 0 };
-  broadcastLiveEvent('requirement_updated', { docs });
+  broadcastLiveEvent('requirement_updated', { docs, ...(deletedId ? { deletedId } : {}) });
   // 1. Try server-side API proxy (service role)
   try {
     const apiRes = await fetch('/api/documents', {
@@ -4925,6 +4959,7 @@ export async function saveRequiredDocumentsToStorage(docs: RequiredDocument[]): 
 
     const { error } = await supabase.storage.from('face-photos').upload('settings/requirements_store.json', blob, {
       contentType: 'application/json',
+      cacheControl: '0',
       upsert: true,
     });
     if (!error) return true;

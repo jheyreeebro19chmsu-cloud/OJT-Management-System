@@ -360,7 +360,25 @@ export default async function handler(req, res) {
 
       // Action: Retrieve institutional and departmental required documents
       if (action === 'get-requirements') {
-        const parsed = await readSettingsJsonFast('requirements_store.json', []);
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+        let parsed = query.fresh === '1' ? _settingsStoreCache.get('requirements_store.json')?.data : null;
+        if (!parsed && query.fresh === '1') {
+          try {
+            const { data: signed } = await supabase.storage
+              .from('face-photos')
+              .createSignedUrl('settings/requirements_store.json', 60);
+            if (signed?.signedUrl) {
+              const r = await fetch(`${signed.signedUrl}&t=${Date.now()}`, { cache: 'no-store' });
+              if (r.ok) {
+                parsed = await r.json();
+                if (Array.isArray(parsed)) setSettingsCache('requirements_store.json', parsed, 30000);
+              }
+            }
+          } catch {}
+        }
+        if (!parsed) {
+          parsed = await readSettingsJsonFast('requirements_store.json', [], query.fresh === '1');
+        }
         return sendJson(res, 200, Array.isArray(parsed) ? parsed : []);
       }
 
@@ -688,7 +706,7 @@ export default async function handler(req, res) {
           const buffer = Buffer.from(jsonStr, 'utf8');
           const { error: upErr } = await supabase.storage.from('face-photos').upload('settings/requirements_store.json', buffer, {
             contentType: 'application/json',
-            cacheControl: '60',
+            cacheControl: '0',
             upsert: true,
           });
           if (upErr) {

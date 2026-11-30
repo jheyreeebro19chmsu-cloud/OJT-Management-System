@@ -36,6 +36,12 @@ import { GEOFENCE_RADIUS_METERS, getDTRSessionDate, calculateTotalHours, calcula
 import { getCampusLocation } from '../utils/campusLocations';
 import { resolveHteLocation, isInvalidHteCompany, isTraineeRole, getTraineeGeofenceOverride } from '../utils/hteLocation';
 import { TRAINEE_REQUIRED_HOURS, getAcademicYearRequiredHours, normalizeTraineeRequiredHours } from '../data/ojtConstants';
+import {
+  REQUIRED_TRAINEE_DOC_KEYS,
+  resolveStandardDocKeyFromId,
+  isStandardRequirementItem,
+  isAdditionalRequirementAssignedToTrainee,
+} from '../data/documentRequirements';
 import { buildDefaultReportsForTrainee } from '../utils/monitoringReportGenerator';
 import { logActivity } from '../services/activityLogService';
 
@@ -341,6 +347,7 @@ interface AppContextType {
       maxFileSize?: number;
       allowedFileTypes?: string[];
       targetCourse?: string;
+      assignedEmployeeIds?: string[];
       submittedBy?: string;
       submittedByRole?: string;
     }
@@ -1227,7 +1234,20 @@ const recentEmployeeMutations = new Map<string, { data: Partial<Employee>; expir
 const deletedAnnouncementTombstones = new Map<string, number>();
 const deletedCommentTombstones = new Map<string, number>();
 const deletedSubmissionTombstones = new Map<string, number>();
+const deletedRequirementTombstones = new Map<string, number>();
 const recentAnnouncementMutations = new Map<string, { data: Partial<Announcement>; expiresAt: number }>();
+
+function markRequirementDeleted(id: string, ttlMs = 45000) {
+  if (id) deletedRequirementTombstones.set(id, Date.now() + ttlMs);
+}
+function isRequirementDeleted(id?: string): boolean {
+  if (!id) return false;
+  const exp = deletedRequirementTombstones.get(id);
+  if (!exp) return false;
+  if (exp > Date.now()) return true;
+  deletedRequirementTombstones.delete(id);
+  return false;
+}
 
 function markAnnouncementDeleted(id: string, ttlMs = 35000) {
   if (id) deletedAnnouncementTombstones.set(id, Date.now() + ttlMs);
@@ -1638,6 +1658,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     return cleaned;
   });
+  const requiredDocumentsRef = useRef<RequiredDocument[]>(requiredDocuments);
+  requiredDocumentsRef.current = requiredDocuments;
   const [requiredDocumentSubmissions, setRequiredDocumentSubmissions] = useState<RequiredDocumentSubmission[]>(() =>
     loadFromStorage<RequiredDocumentSubmission[]>(STORAGE_KEYS.REQUIRED_DOCUMENT_SUBMISSIONS, [])
   );
@@ -1682,6 +1704,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [monthlyDttrs, setMonthlyDttrs] = useState<MonthlyDttrRecord[]>(() =>
     loadFromStorage<MonthlyDttrRecord[]>(STORAGE_KEYS.MONTHLY_DTTR, [])
   );
+  const timeRecordsRef = useRef<TimeRecord[]>(timeRecords);
+  timeRecordsRef.current = timeRecords;
+  const monthlyDttrsRef = useRef<MonthlyDttrRecord[]>(monthlyDttrs);
+  monthlyDttrsRef.current = monthlyDttrs;
 
   const [monitoringReports, setMonitoringReports] = useState<MonitoringReport[]>(() => {
     const stored = loadFromStorage<MonitoringReport[]>(STORAGE_KEYS.MONITORING_REPORTS, []);
@@ -2013,25 +2039,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
               }
             }),
             (shouldFetchFullDashboardData
-              ? supabaseService.fetchRequiredDocumentsFromStorage().then((reqDocs) => {
-                  if (isMounted && reqDocs && reqDocs.length > 0) {
+              ? supabaseService.fetchRequiredDocumentsFromStorage(true).then((reqDocs) => {
+                  if (isMounted && Array.isArray(reqDocs)) {
                     const isAnnDoc = (d: RequiredDocument) =>
                       /^\s*synced from (?:instructor|hte) announcement\b/i.test(String(d?.notes || ''));
-                    const cleanedRemote = reqDocs.filter((d) => !isAnnDoc(d));
-                    setRequiredDocuments((prev) => {
-                      const merged = [...cleanedRemote];
-                      for (const p of prev) {
-                        if (isAnnDoc(p)) continue;
-                        if (!merged.some((m) => m.id === p.id || m.title.toLowerCase().trim() === p.title.toLowerCase().trim())) {
-                          merged.push(p);
-                        }
+                    const cleanedRemote = reqDocs.filter((d) => d && !isAnnDoc(d) && !isRequirementDeleted(d.id));
+                    const prev = requiredDocumentsRef.current;
+                    const merged = [...cleanedRemote];
+                    for (const p of prev) {
+                      if (!p || isAnnDoc(p) || isRequirementDeleted(p.id)) continue;
+                      const createdMs = new Date(p.createdAt || 0).getTime();
+                      const isVeryRecent = !Number.isNaN(createdMs) && Date.now() - createdMs < 15000;
+                      if (isVeryRecent && !merged.some((m) => m.id === p.id || m.title.toLowerCase().trim() === p.title.toLowerCase().trim())) {
+                        merged.unshift(p);
                       }
-                      saveToStorage(STORAGE_KEYS.REQUIRED_DOCUMENTS, merged);
-                      if (cleanedRemote.length !== reqDocs.length) {
-                        supabaseService.saveRequiredDocumentsToStorage(merged).catch(() => {});
-                      }
-                      return merged;
-                    });
+                    }
+                    requiredDocumentsRef.current = merged;
+                    setRequiredDocuments(merged);
+                    saveToStorage(STORAGE_KEYS.REQUIRED_DOCUMENTS, merged);
                   }
                 }).catch(() => {})
               : Promise.resolve()),
@@ -2304,17 +2329,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
       } else if (type === 'requirement_updated' && Array.isArray(payload.docs)) {
         const isAnnDoc = (d: RequiredDocument) =>
           /^\s*synced from (?:instructor|hte) announcement\b/i.test(String(d?.notes || ''));
-        setRequiredDocuments((prev) => {
-          const merged = payload.docs.filter((d: RequiredDocument) => !isAnnDoc(d));
-          for (const p of prev) {
-            if (isAnnDoc(p)) continue;
-            if (!merged.some((m) => m.id === p.id || m.title.toLowerCase().trim() === p.title.toLowerCase().trim())) {
-              merged.push(p);
-            }
-          }
-          saveToStorage(STORAGE_KEYS.REQUIRED_DOCUMENTS, merged);
-          return merged;
-        });
+        if (payload.deletedId) {
+          markRequirementDeleted(payload.deletedId);
+        }
+        const merged = payload.docs.filter((d: RequiredDocument) => d && !isAnnDoc(d) && !isRequirementDeleted(d.id));
+        requiredDocumentsRef.current = merged;
+        setRequiredDocuments(merged);
+        saveToStorage(STORAGE_KEYS.REQUIRED_DOCUMENTS, merged);
+        try {
+          window.dispatchEvent(new CustomEvent('ojt_required_documents_updated'));
+        } catch {}
       } else if (type === 'monitoring_updated' && Array.isArray(payload.reports)) {
         setMonitoringReports((prev) => {
           const merged = payload.authoritative
@@ -2688,20 +2712,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
             return merged;
           });
         }
-        if (Array.isArray(stores.requirements) && stores.requirements.length > 0) {
+        if (Array.isArray(stores.requirements)) {
           const isAnnDoc = (d: RequiredDocument) =>
             /^\s*synced from (?:instructor|hte) announcement\b/i.test(String(d?.notes || ''));
-          setRequiredDocuments((prev) => {
-            const merged = stores.requirements.filter((d: RequiredDocument) => !isAnnDoc(d));
-            for (const p of prev) {
-              if (isAnnDoc(p)) continue;
-              if (!merged.some((m) => m.id === p.id || m.title.toLowerCase().trim() === p.title.toLowerCase().trim())) {
-                merged.push(p);
-              }
+          const prev = requiredDocumentsRef.current;
+          const merged = stores.requirements.filter((d: RequiredDocument) => d && !isAnnDoc(d) && !isRequirementDeleted(d.id));
+          for (const p of prev) {
+            if (!p || isAnnDoc(p) || isRequirementDeleted(p.id)) continue;
+            const createdMs = new Date(p.createdAt || 0).getTime();
+            const isVeryRecent = !Number.isNaN(createdMs) && Date.now() - createdMs < 15000;
+            if (isVeryRecent && !merged.some((m) => m.id === p.id || m.title.toLowerCase().trim() === p.title.toLowerCase().trim())) {
+              merged.unshift(p);
             }
-            saveToStorage(STORAGE_KEYS.REQUIRED_DOCUMENTS, merged);
-            return merged;
-          });
+          }
+          requiredDocumentsRef.current = merged;
+          setRequiredDocuments(merged);
+          saveToStorage(STORAGE_KEYS.REQUIRED_DOCUMENTS, merged);
         }
         if (Array.isArray(stores.evaluations) && stores.evaluations.length > 0) {
           setEvaluations((prev) => {
@@ -4095,7 +4121,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       ...cleanData,
       academicYear: cleanData.academicYear || settings.activeAcademicYear,
       id: generateId('emp'),
-      createdAt: new Date().toISOString().split('T')[0],
+      createdAt: new Date().toISOString(),
     };
 
     if (isCloud) {
@@ -5073,7 +5099,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     let rawPmIn = rec.pmArrival || (!rawAmIn && rec.timeIn && isInPm ? rec.timeIn : undefined);
     let rawPmOut = rec.pmDeparture || (safeTimeOut && safeTimeOut !== rawAmOut && (isOutAfternoon || Boolean(rawPmIn)) ? safeTimeOut : undefined);
 
-    if (rawAmIn && rawPmOut) {
+    const amInCheck = rawAmIn ? parseInt(rawAmIn, 10) : NaN;
+    const pmOutCheck = rawPmOut ? parseInt(rawPmOut, 10) : NaN;
+    if (
+      rawAmIn &&
+      rawPmOut &&
+      !isNaN(amInCheck) &&
+      !isNaN(pmOutCheck) &&
+      amInCheck < 12 &&
+      pmOutCheck >= 13
+    ) {
       if (!rawAmOut) rawAmOut = '12:00:00';
       if (!rawPmIn) rawPmIn = '13:00:00';
     }
@@ -5100,80 +5135,79 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const validIds = new Set<string>([targetEmpRaw.toLowerCase(), canonicalEmpId.toLowerCase()]);
     if (matchedEmp?.employeeId) validIds.add(matchedEmp.employeeId.toLowerCase());
 
-    setMonthlyDttrs((prev) => {
-      const existingIdx = prev.findIndex(
-        (r) =>
-          validIds.has(String(r.employeeId || '').toLowerCase()) &&
-          Number(r.year) === yearNum &&
-          Number(r.month) === monthNum
-      );
-      const prevDttr = existingIdx >= 0 ? prev[existingIdx] : null;
-      const prevCustom = prevDttr?.customEntries || {};
-      const prevDay = prevCustom[dayNum];
+    const prev = monthlyDttrsRef.current;
+    const existingIdx = prev.findIndex(
+      (r) =>
+        validIds.has(String(r.employeeId || '').toLowerCase()) &&
+        Number(r.year) === yearNum &&
+        Number(r.month) === monthNum
+    );
+    const prevDttr = existingIdx >= 0 ? prev[existingIdx] : null;
+    const prevCustom = prevDttr?.customEntries || {};
+    const prevDay = prevCustom[dayNum];
 
-      const pickPermanentSlot = (incoming: string, prevVal?: string, bridgeVal?: string) => {
-        if (prevVal && prevVal !== bridgeVal && (!incoming || incoming === bridgeVal)) return prevVal;
-        return incoming || prevVal || '';
-      };
+    const pickPermanentSlot = (incoming: string, prevVal?: string, bridgeVal?: string) => {
+      if (prevVal && prevVal !== bridgeVal && (!incoming || incoming === bridgeVal)) return prevVal;
+      return incoming || prevVal || '';
+    };
 
-      const mergedDayAmIn = pickPermanentSlot(dttrAmIn, prevDay?.amArrival);
-      const mergedDayAmOut = pickPermanentSlot(dttrAmOut, prevDay?.amDeparture, '12:00 PM');
-      const mergedDayPmIn = pickPermanentSlot(dttrPmIn, prevDay?.pmArrival, '1:00 PM');
-      const mergedDayPmOut = pickPermanentSlot(dttrPmOut, prevDay?.pmDeparture);
-      const computedHrs = calculate4SlotHours(
-        rawAmIn || mergedDayAmIn || undefined,
-        rawAmOut || mergedDayAmOut || undefined,
-        rawPmIn || mergedDayPmIn || undefined,
-        rawPmOut || mergedDayPmOut || undefined,
-        rec.timeIn,
-        safeTimeOut
-      );
-      const mergedHours =
-        (rec.totalHours && rec.totalHours > 0 && rec.totalHours <= 16 ? rec.totalHours : 0) ||
-        computedHrs ||
-        (prevDay?.hours && prevDay.hours > 0 ? prevDay.hours : 0);
-      const mergedTasks = cleanTasks || prevDay?.tasks || '';
+    const mergedDayAmIn = pickPermanentSlot(dttrAmIn, prevDay?.amArrival);
+    const mergedDayAmOut = pickPermanentSlot(dttrAmOut, prevDay?.amDeparture, '12:00 PM');
+    const mergedDayPmIn = pickPermanentSlot(dttrPmIn, prevDay?.pmArrival, '1:00 PM');
+    const mergedDayPmOut = pickPermanentSlot(dttrPmOut, prevDay?.pmDeparture);
+    const computedHrs = calculate4SlotHours(
+      rawAmIn || mergedDayAmIn || undefined,
+      rawAmOut || mergedDayAmOut || undefined,
+      rawPmIn || mergedDayPmIn || undefined,
+      rawPmOut || mergedDayPmOut || undefined,
+      rec.timeIn,
+      safeTimeOut
+    );
+    const mergedHours = Math.max(
+      rec.totalHours && rec.totalHours > 0 && rec.totalHours <= 16 ? rec.totalHours : 0,
+      computedHrs || 0,
+      prevDay?.hours && prevDay.hours > 0 ? prevDay.hours : 0
+    );
+    const mergedTasks = cleanTasks || prevDay?.tasks || '';
 
-      const nextDayEntry: MonthlyDttrDayEntry = {
-        day: dayNum,
-        amArrival: mergedDayAmIn,
-        amDeparture: mergedDayAmOut,
-        pmArrival: mergedDayPmIn,
-        pmDeparture: mergedDayPmOut,
-        hours: mergedHours,
-        tasks: mergedTasks,
-      };
+    const nextDayEntry: MonthlyDttrDayEntry = {
+      day: dayNum,
+      amArrival: mergedDayAmIn,
+      amDeparture: mergedDayAmOut,
+      pmArrival: mergedDayPmIn,
+      pmDeparture: mergedDayPmOut,
+      hours: mergedHours,
+      tasks: mergedTasks,
+    };
 
-      const updatedDttr: MonthlyDttrRecord = {
-        ...(prevDttr || {}),
-        id: prevDttr?.id || `${canonicalEmpId}_${yearNum}_${monthNum}`,
-        employeeId: canonicalEmpId,
-        year: yearNum,
-        month: monthNum,
-        customEntries: {
-          ...prevCustom,
-          [dayNum]: nextDayEntry,
-        },
-        hteSignatureStatus: prevDttr?.hteSignatureStatus || 'pending',
-        updatedAt: new Date().toISOString(),
-      };
+    const updatedDttr: MonthlyDttrRecord = {
+      ...(prevDttr || {}),
+      id: prevDttr?.id || `${canonicalEmpId}_${yearNum}_${monthNum}`,
+      employeeId: canonicalEmpId,
+      year: yearNum,
+      month: monthNum,
+      customEntries: {
+        ...prevCustom,
+        [dayNum]: nextDayEntry,
+      },
+      hteSignatureStatus: prevDttr?.hteSignatureStatus || 'pending',
+      updatedAt: new Date().toISOString(),
+    };
 
-      let nextList: MonthlyDttrRecord[];
-      if (existingIdx >= 0) {
-        nextList = [...prev];
-        nextList[existingIdx] = updatedDttr;
-      } else {
-        nextList = [...prev, updatedDttr];
-      }
-      saveToStorage(STORAGE_KEYS.MONTHLY_DTTR, nextList);
-      supabaseService
-        .saveDttrStoreToStorage({
-          timeRecords: [rec],
-          monthlyDttrs: [updatedDttr],
-        })
-        .catch(() => {});
-      return nextList;
-    });
+    const nextList: MonthlyDttrRecord[] =
+      existingIdx >= 0
+        ? prev.map((item, idx) => (idx === existingIdx ? updatedDttr : item))
+        : [...prev, updatedDttr];
+
+    monthlyDttrsRef.current = nextList;
+    setMonthlyDttrs(nextList);
+    saveToStorage(STORAGE_KEYS.MONTHLY_DTTR, nextList);
+    supabaseService
+      .saveDttrStoreToStorage({
+        timeRecords: [rec],
+        monthlyDttrs: [updatedDttr],
+      })
+      .catch(() => {});
   };
 
   const addTimeRecord = (record: Omit<TimeRecord, 'id'>): TimeRecord => {
@@ -5215,7 +5249,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       recordWithAY.employeeId = emp.id;
     }
 
-    const existing = timeRecords.find(
+    const existing = timeRecordsRef.current.find(
       (r) => {
         const rDate = (r.date || '').split('T')[0].split(' ')[0].trim();
         if (rDate !== cleanRecordDate) return false;
@@ -5268,12 +5302,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     const newRecord: TimeRecord = { ...recordWithAY, id: `rec-${Date.now()}` };
 
-    // Synchronously place newRecord into local state and storage so UI and subsequent calls have it immediately
-    setTimeRecords((prev) => {
-      const updated = [newRecord, ...prev.filter((r) => r.id !== newRecord.id)];
-      saveToStorage(STORAGE_KEYS.TIME_RECORDS, updated);
-      return updated;
-    });
+    // Synchronously place newRecord into ref, local state, and storage so UI and subsequent calls have it immediately
+    const nextImmediate = [newRecord, ...timeRecordsRef.current.filter((r) => r.id !== newRecord.id)];
+    timeRecordsRef.current = nextImmediate;
+    setTimeRecords(nextImmediate);
+    saveToStorage(STORAGE_KEYS.TIME_RECORDS, nextImmediate);
     syncTimeRecordToMonthlyDttr(newRecord);
 
     if (useSupabase) {
@@ -5281,32 +5314,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
         .createTimeRecord(recordWithAY)
         .then((created) => {
           if (created) {
-            // Replace temporary local record with database UUID record while keeping all slot timestamps intact
-            setTimeRecords((prev) => {
-              const latestLocal = prev.find((r) => r.id === newRecord.id || r.id === created.id) || newRecord;
-              const mergedCreated: TimeRecord = {
-                ...latestLocal,
-                ...created,
-                timeIn: latestLocal.timeIn || created.timeIn,
-                timeOut: (created.timeOut && created.timeOut !== created.timeIn ? created.timeOut : undefined) || (latestLocal.timeOut && latestLocal.timeOut !== latestLocal.timeIn ? latestLocal.timeOut : undefined),
-                amArrival: latestLocal.amArrival || created.amArrival,
-                amDeparture: latestLocal.amDeparture || created.amDeparture,
-                pmArrival: latestLocal.pmArrival || created.pmArrival,
-                pmDeparture: latestLocal.pmDeparture || created.pmDeparture,
-                amArrivalFaceVerified: created.amArrivalFaceVerified ?? newRecord.amArrivalFaceVerified,
-                amDepartureFaceVerified: created.amDepartureFaceVerified ?? newRecord.amDepartureFaceVerified,
-                pmArrivalFaceVerified: created.pmArrivalFaceVerified ?? newRecord.pmArrivalFaceVerified,
-                pmDepartureFaceVerified: created.pmDepartureFaceVerified ?? newRecord.pmDepartureFaceVerified,
-                amArrivalGeofenced: created.amArrivalGeofenced ?? newRecord.amArrivalGeofenced,
-                amDepartureGeofenced: created.amDepartureGeofenced ?? newRecord.amDepartureGeofenced,
-                pmArrivalGeofenced: created.pmArrivalGeofenced ?? newRecord.pmArrivalGeofenced,
-                pmDepartureGeofenced: created.pmDepartureGeofenced ?? newRecord.pmDepartureGeofenced,
-              };
-              const updated = [mergedCreated, ...prev.filter((r) => r.id !== newRecord.id && r.id !== created.id)];
-              saveToStorage(STORAGE_KEYS.TIME_RECORDS, updated);
-              syncTimeRecordToMonthlyDttr(mergedCreated);
-              return updated;
-            });
+            const curList = timeRecordsRef.current;
+            const latestLocal = curList.find((r) => r.id === newRecord.id || r.id === created.id) || newRecord;
+            const mergedCreated: TimeRecord = {
+              ...latestLocal,
+              ...created,
+              timeIn: latestLocal.timeIn || created.timeIn,
+              timeOut:
+                (latestLocal.timeOut && latestLocal.timeOut !== latestLocal.timeIn ? latestLocal.timeOut : undefined) ||
+                (created.timeOut && created.timeOut !== created.timeIn ? created.timeOut : undefined),
+              amArrival: latestLocal.amArrival || created.amArrival,
+              amDeparture: latestLocal.amDeparture || created.amDeparture,
+              pmArrival: latestLocal.pmArrival || created.pmArrival,
+              pmDeparture: latestLocal.pmDeparture || created.pmDeparture,
+              totalHours: Math.max(latestLocal.totalHours || 0, created.totalHours || 0),
+              amArrivalFaceVerified: Boolean(latestLocal.amArrivalFaceVerified || created.amArrivalFaceVerified),
+              amDepartureFaceVerified: Boolean(latestLocal.amDepartureFaceVerified || created.amDepartureFaceVerified),
+              pmArrivalFaceVerified: Boolean(latestLocal.pmArrivalFaceVerified || created.pmArrivalFaceVerified),
+              pmDepartureFaceVerified: Boolean(latestLocal.pmDepartureFaceVerified || created.pmDepartureFaceVerified),
+              amArrivalGeofenced: Boolean(latestLocal.amArrivalGeofenced || created.amArrivalGeofenced),
+              amDepartureGeofenced: Boolean(latestLocal.amDepartureGeofenced || created.amDepartureGeofenced),
+              pmArrivalGeofenced: Boolean(latestLocal.pmArrivalGeofenced || created.pmArrivalGeofenced),
+              pmDepartureGeofenced: Boolean(latestLocal.pmDepartureGeofenced || created.pmDepartureGeofenced),
+            };
+            const updated = [mergedCreated, ...curList.filter((r) => r.id !== newRecord.id && r.id !== created.id)];
+            timeRecordsRef.current = updated;
+            setTimeRecords(updated);
+            saveToStorage(STORAGE_KEYS.TIME_RECORDS, updated);
+            syncTimeRecordToMonthlyDttr(mergedCreated);
           }
         })
         .catch((err) => {
@@ -5338,11 +5373,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (lookupEmpObj.employeeId) { lookupValidIds.add(lookupEmpObj.employeeId); lookupValidIds.add(lookupEmpObj.employeeId.toLowerCase()); }
     }
 
-    // Look up existing record by ID, falling back to (employeeId, date) if rec-<ts> already converted to a DB UUID
+    // Look up existing record synchronously from timeRecordsRef (never misses rapid punches or rec-<ts> -> UUID transitions)
+    const currentList = timeRecordsRef.current;
     const existing =
-      timeRecords.find((r) => r.id === id) ||
+      currentList.find((r) => r.id === id) ||
       (cleanInputDate && lookupValidIds.size > 0
-        ? timeRecords.find((r) => {
+        ? currentList.find((r) => {
             const rDate = String(r.date || '').split('T')[0].split(' ')[0].trim();
             const rEmp = String(r.employeeId || '').trim().toLowerCase();
             return rDate === cleanInputDate && lookupValidIds.has(rEmp);
@@ -5396,73 +5432,73 @@ export function AppProvider({ children }: { children: ReactNode }) {
       ...(finalEmpId ? { employeeId: finalEmpId } : {}),
     };
 
-    let syncedSnapshot: TimeRecord | null = null;
+    let modifiedRec: TimeRecord | null = null;
+    const updatedList = timeRecordsRef.current.map((r) => {
+      const rDate = String(r.date || '').split('T')[0].split(' ')[0].trim();
+      const rEmp = String(r.employeeId || '').trim().toLowerCase();
+      const matchesFallback =
+        !modifiedRec &&
+        !timeRecordsRef.current.some((x) => x.id === id) &&
+        Boolean(cleanInputDate && rDate === cleanInputDate && lookupValidIds.has(rEmp));
 
-    setTimeRecords((prev) => {
-      let modifiedRec: TimeRecord | null = null;
-      const updated = prev.map((r) => {
-        const rDate = String(r.date || '').split('T')[0].split(' ')[0].trim();
-        const rEmp = String(r.employeeId || '').trim().toLowerCase();
-        const matchesFallback =
-          !modifiedRec &&
-          !prev.some((x) => x.id === id) &&
-          Boolean(cleanInputDate && rDate === cleanInputDate && lookupValidIds.has(rEmp));
-
-        if (r.id === id || (existing && r.id === existing.id) || matchesFallback) {
-          const prevSafeOut = r.timeOut && r.timeOut !== r.timeIn ? r.timeOut : undefined;
-          const nextSafeOut =
-            enrichedData.timeOut && enrichedData.timeOut !== (r.timeIn || enrichedData.timeIn)
-              ? enrichedData.timeOut
-              : undefined;
-          const next: TimeRecord = {
-            ...r,
-            ...enrichedData,
-            timeIn: r.timeIn || enrichedData.timeIn,
-            timeOut: nextSafeOut || prevSafeOut,
-            amArrival: (r.amArrivalFaceVerified && r.amArrival) ? r.amArrival : (enrichedData.amArrival || r.amArrival),
-            amDeparture: (r.amDepartureFaceVerified && r.amDeparture) ? r.amDeparture : (enrichedData.amDeparture || r.amDeparture),
-            pmArrival: (r.pmArrivalFaceVerified && r.pmArrival) ? r.pmArrival : (enrichedData.pmArrival || r.pmArrival),
-            pmDeparture: (r.pmDepartureFaceVerified && r.pmDeparture) ? r.pmDeparture : (enrichedData.pmDeparture || r.pmDeparture),
-            amArrivalFaceVerified: Boolean(r.amArrivalFaceVerified || enrichedData.amArrivalFaceVerified),
-            amDepartureFaceVerified: Boolean(r.amDepartureFaceVerified || enrichedData.amDepartureFaceVerified),
-            pmArrivalFaceVerified: Boolean(r.pmArrivalFaceVerified || enrichedData.pmArrivalFaceVerified),
-            pmDepartureFaceVerified: Boolean(r.pmDepartureFaceVerified || enrichedData.pmDepartureFaceVerified),
-            amArrivalGeofenced: Boolean(r.amArrivalGeofenced || enrichedData.amArrivalGeofenced),
-            amDepartureGeofenced: Boolean(r.amDepartureGeofenced || enrichedData.amDepartureGeofenced),
-            pmArrivalGeofenced: Boolean(r.pmArrivalGeofenced || enrichedData.pmArrivalGeofenced),
-            pmDepartureGeofenced: Boolean(r.pmDepartureGeofenced || enrichedData.pmDepartureGeofenced),
-            totalHours: Math.max(enrichedData.totalHours || 0, r.totalHours || 0),
-          };
-          if ('timeInPhoto' in data && !data.timeInPhoto) {
-            delete (next as any).timeInPhoto;
-          }
-          if ('timeOutPhoto' in data && !data.timeOutPhoto) {
-            delete (next as any).timeOutPhoto;
-          }
-          modifiedRec = next;
-          syncedSnapshot = next;
-          return next;
+      if (r.id === id || (existing && r.id === existing.id) || matchesFallback) {
+        const prevSafeOut = r.timeOut && r.timeOut !== r.timeIn ? r.timeOut : undefined;
+        const nextSafeOut =
+          enrichedData.timeOut && enrichedData.timeOut !== (r.timeIn || enrichedData.timeIn)
+            ? enrichedData.timeOut
+            : undefined;
+        const next: TimeRecord = {
+          ...r,
+          ...enrichedData,
+          timeIn: r.timeIn || enrichedData.timeIn,
+          timeOut: nextSafeOut || prevSafeOut,
+          amArrival: (r.amArrivalFaceVerified && r.amArrival) ? r.amArrival : (enrichedData.amArrival || r.amArrival),
+          amDeparture: (r.amDepartureFaceVerified && r.amDeparture) ? r.amDeparture : (enrichedData.amDeparture || r.amDeparture),
+          pmArrival: (r.pmArrivalFaceVerified && r.pmArrival) ? r.pmArrival : (enrichedData.pmArrival || r.pmArrival),
+          pmDeparture: (r.pmDepartureFaceVerified && r.pmDeparture) ? r.pmDeparture : (enrichedData.pmDeparture || r.pmDeparture),
+          amArrivalFaceVerified: Boolean(r.amArrivalFaceVerified || enrichedData.amArrivalFaceVerified),
+          amDepartureFaceVerified: Boolean(r.amDepartureFaceVerified || enrichedData.amDepartureFaceVerified),
+          pmArrivalFaceVerified: Boolean(r.pmArrivalFaceVerified || enrichedData.pmArrivalFaceVerified),
+          pmDepartureFaceVerified: Boolean(r.pmDepartureFaceVerified || enrichedData.pmDepartureFaceVerified),
+          amArrivalGeofenced: Boolean(r.amArrivalGeofenced || enrichedData.amArrivalGeofenced),
+          amDepartureGeofenced: Boolean(r.amDepartureGeofenced || enrichedData.amDepartureGeofenced),
+          pmArrivalGeofenced: Boolean(r.pmArrivalGeofenced || enrichedData.pmArrivalGeofenced),
+          pmDepartureGeofenced: Boolean(r.pmDepartureGeofenced || enrichedData.pmDepartureGeofenced),
+          totalHours: Math.max(enrichedData.totalHours || 0, r.totalHours || 0),
+        };
+        if ('timeInPhoto' in data && !data.timeInPhoto) {
+          delete (next as any).timeInPhoto;
         }
-        return r;
-      });
-      saveToStorage(STORAGE_KEYS.TIME_RECORDS, updated);
-      return updated;
+        if ('timeOutPhoto' in data && !data.timeOutPhoto) {
+          delete (next as any).timeOutPhoto;
+        }
+        modifiedRec = next;
+        return next;
+      }
+      return r;
     });
 
-    const effectiveSnapshot: TimeRecord | null =
-      syncedSnapshot ||
-      (existing
-        ? ({
-            ...existing,
-            ...enrichedData,
-            timeIn: existing.timeIn || enrichedData.timeIn,
-            amArrival: (existing.amArrivalFaceVerified && existing.amArrival) ? existing.amArrival : (enrichedData.amArrival || existing.amArrival),
-            amDeparture: (existing.amDepartureFaceVerified && existing.amDeparture) ? existing.amDeparture : (enrichedData.amDeparture || existing.amDeparture),
-            pmArrival: (existing.pmArrivalFaceVerified && existing.pmArrival) ? existing.pmArrival : (enrichedData.pmArrival || existing.pmArrival),
-            pmDeparture: (existing.pmDepartureFaceVerified && existing.pmDeparture) ? existing.pmDeparture : (enrichedData.pmDeparture || existing.pmDeparture),
-          } as TimeRecord)
-        : null);
+    // If the record wasn't in local state yet (e.g. punched right after page load), synthesize and prepend it
+    if (!modifiedRec && finalEmpId && cleanInputDate) {
+      modifiedRec = {
+        id: id || `rec-${Date.now()}`,
+        employeeId: finalEmpId,
+        date: cleanInputDate,
+        status: enrichedData.status || 'present',
+        timeInGeofenced: Boolean(enrichedData.timeInGeofenced),
+        timeOutGeofenced: Boolean(enrichedData.timeOutGeofenced),
+        timeInFaceVerified: Boolean(enrichedData.timeInFaceVerified),
+        timeOutFaceVerified: Boolean(enrichedData.timeOutFaceVerified),
+        ...enrichedData,
+      } as TimeRecord;
+      updatedList.unshift(modifiedRec);
+    }
 
+    timeRecordsRef.current = updatedList;
+    setTimeRecords(updatedList);
+    saveToStorage(STORAGE_KEYS.TIME_RECORDS, updatedList);
+
+    const effectiveSnapshot: TimeRecord | null = modifiedRec;
     if (effectiveSnapshot) {
       syncTimeRecordToMonthlyDttr(effectiveSnapshot);
     }
@@ -6613,11 +6649,69 @@ export function AppProvider({ children }: { children: ReactNode }) {
       maxFileSize?: number;
       allowedFileTypes?: string[];
       targetCourse?: string;
+      assignedEmployeeIds?: string[];
       submittedBy?: string;
       submittedByRole?: string;
     }
   ): RequiredDocument => {
     const notes = (data.notes ?? data.description ?? '').trim();
+    const isStandardTpl = Boolean(
+      data.targetRequirementKey ||
+        DEFAULT_OJT_REQUIRED_DOCUMENTS.some(
+          (std) => std.title.toLowerCase().trim() === data.title.trim().toLowerCase()
+        )
+    );
+    const isInstructorAdded = Boolean(
+      !data.submittedByRole || data.submittedByRole !== 'employee'
+    ) && Boolean(
+      data.uploadedBy === 'Instructor' ||
+        currentUser?.role === 'admin' ||
+        currentUser?.position?.toLowerCase().includes('instructor') ||
+        employeeId === 'all'
+    );
+
+    // Snapshot currently registered trainees into assignedEmployeeIds so existing trainees receive
+    // the Additional Document immediately while future newly registered accounts only get the 10 pre-requirements!
+    let resolvedAssignedEmployeeIds: string[] | undefined = Array.isArray(data.assignedEmployeeIds) && data.assignedEmployeeIds.length > 0
+      ? data.assignedEmployeeIds
+      : undefined;
+
+    if (!resolvedAssignedEmployeeIds && !isStandardTpl && isInstructorAdded) {
+      const targetYear = data.academicYear || settings.activeAcademicYear;
+      if (employeeId && employeeId !== 'all') {
+        const matchedTarget = employees.find((e) => e.id === employeeId || e.employeeId === employeeId);
+        resolvedAssignedEmployeeIds = Array.from(
+          new Set([employeeId, matchedTarget?.id, matchedTarget?.employeeId].filter(Boolean) as string[])
+        );
+      } else {
+        const currentTraineeIds = new Set<string>();
+        for (const emp of employees) {
+          const role = (emp.role || '').toLowerCase();
+          const pos = (emp.position || '').toLowerCase();
+          if (
+            role === 'admin' ||
+            role === 'instructor' ||
+            role === 'hte' ||
+            pos.includes('instructor') ||
+            pos.includes('admin') ||
+            pos.includes('representative') ||
+            pos.includes('supervisor')
+          ) {
+            continue;
+          }
+          if (data.targetCourse && data.targetCourse !== 'all' && emp.course && emp.course !== data.targetCourse) {
+            continue;
+          }
+          if (targetYear && targetYear !== 'all' && emp.academicYear && emp.academicYear !== targetYear) {
+            continue;
+          }
+          if (emp.id) currentTraineeIds.add(emp.id);
+          if (emp.employeeId) currentTraineeIds.add(emp.employeeId);
+        }
+        resolvedAssignedEmployeeIds = Array.from(currentTraineeIds);
+      }
+    }
+
     const newDoc: RequiredDocument = {
       id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       employeeId,
@@ -6642,6 +6736,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       maxFileSize: data.maxFileSize,
       allowedFileTypes: data.allowedFileTypes,
       targetCourse: data.targetCourse,
+      ...(resolvedAssignedEmployeeIds ? { assignedEmployeeIds: resolvedAssignedEmployeeIds } : {}),
     };
 
     try {
@@ -6659,64 +6754,78 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     } catch {}
 
-    setRequiredDocuments((prev) => {
-      const updated = [newDoc, ...prev.filter((d) => d.id !== newDoc.id && d.title.toLowerCase().trim() !== newDoc.title.toLowerCase().trim())];
-      saveToStorage(STORAGE_KEYS.REQUIRED_DOCUMENTS, updated);
-      supabaseService.saveRequiredDocumentsToStorage(updated).catch(console.warn);
-      try {
-        window.dispatchEvent(new CustomEvent('ojt_required_documents_updated'));
-        window.dispatchEvent(new Event('storage'));
-      } catch {}
-      return updated;
-    });
+    const prevList = requiredDocumentsRef.current;
+    const updatedList = [
+      newDoc,
+      ...prevList.filter(
+        (d) =>
+          d.id !== newDoc.id &&
+          !(
+            d.title.toLowerCase().trim() === newDoc.title.toLowerCase().trim() &&
+            (d.employeeId || 'all') === (newDoc.employeeId || 'all')
+          )
+      ),
+    ];
+    requiredDocumentsRef.current = updatedList;
+    setRequiredDocuments(updatedList);
+    saveToStorage(STORAGE_KEYS.REQUIRED_DOCUMENTS, updatedList);
+    supabaseService.saveRequiredDocumentsToStorage(updatedList).catch(console.warn);
+    try {
+      window.dispatchEvent(new CustomEvent('ojt_required_documents_updated'));
+      window.dispatchEvent(new Event('storage'));
+    } catch {}
     return newDoc;
   };
 
   const updateRequiredDocument = (id: string, data: Partial<RequiredDocument>) => {
-    setRequiredDocuments((prev) => {
-      const updated = prev.map((doc) => (doc.id === id ? { ...doc, ...data } : doc));
-      saveToStorage(STORAGE_KEYS.REQUIRED_DOCUMENTS, updated);
-      supabaseService.saveRequiredDocumentsToStorage(updated).catch(console.warn);
-      try {
-        window.dispatchEvent(new CustomEvent('ojt_required_documents_updated'));
-        window.dispatchEvent(new Event('storage'));
-      } catch {}
-      return updated;
-    });
+    const updatedList = requiredDocumentsRef.current.map((doc) => (doc.id === id ? { ...doc, ...data } : doc));
+    requiredDocumentsRef.current = updatedList;
+    setRequiredDocuments(updatedList);
+    saveToStorage(STORAGE_KEYS.REQUIRED_DOCUMENTS, updatedList);
+    supabaseService.saveRequiredDocumentsToStorage(updatedList).catch(console.warn);
+    try {
+      window.dispatchEvent(new CustomEvent('ojt_required_documents_updated'));
+      window.dispatchEvent(new Event('storage'));
+    } catch {}
   };
 
   const deleteRequiredDocument = (id: string) => {
-    setRequiredDocuments((prev) => {
-      const updated = prev.filter((doc) => doc.id !== id);
-      saveToStorage(STORAGE_KEYS.REQUIRED_DOCUMENTS, updated);
-      supabaseService.saveRequiredDocumentsToStorage(updated).catch(console.warn);
-      try {
-        window.dispatchEvent(new CustomEvent('ojt_required_documents_updated'));
-        window.dispatchEvent(new Event('storage'));
-      } catch {}
-      return updated;
-    });
+    markRequirementDeleted(id);
+    const updatedList = requiredDocumentsRef.current.filter((doc) => doc.id !== id);
+    requiredDocumentsRef.current = updatedList;
+    setRequiredDocuments(updatedList);
+    saveToStorage(STORAGE_KEYS.REQUIRED_DOCUMENTS, updatedList);
+    supabaseService.saveRequiredDocumentsToStorage(updatedList, id).catch(console.warn);
+    try {
+      window.dispatchEvent(new CustomEvent('ojt_required_documents_updated'));
+      window.dispatchEvent(new Event('storage'));
+    } catch {}
     setRequiredDocumentSubmissions((prev) => prev.filter((submission) => submission.documentId !== id));
   };
 
   const getEmployeeRequiredDocuments = (employeeId: string): RequiredDocument[] => {
-    // 1. Fetch any specific custom documents added by admin/instructor for this employee or all employees
+    // 1. Fetch any specific custom documents or standard templates assigned to this employee
     const emp = employees.find((e) => e.id === employeeId || e.employeeId === employeeId);
 
     const assignedDocs = requiredDocuments.filter((doc) => {
+      if (!doc || isRequirementDeleted(doc.id)) return false;
       if (/^\s*synced from (?:instructor|hte) announcement\b/i.test(String(doc?.notes || ''))) {
         return false;
       }
-      // Recipient matching: 'all', matching employeeId, or matching target course
-      const matchesTarget =
-        !doc.employeeId ||
-        doc.employeeId === 'all' ||
-        doc.employeeId === employeeId ||
-        (emp && (doc.employeeId === emp.id || doc.employeeId === emp.employeeId)) ||
-        (emp?.course && doc.targetCourse && (doc.targetCourse === 'all' || doc.targetCourse === emp.course));
-
-      if (!matchesTarget) return false;
-      return true;
+      // Standard templates enrich the 10 required OJT pre-requirements for all trainees
+      if (isStandardRequirementItem(doc, employeeId)) {
+        const matchesStdTarget =
+          !doc.employeeId ||
+          doc.employeeId === 'all' ||
+          doc.employeeId === employeeId ||
+          Boolean(emp && (doc.employeeId === emp.id || doc.employeeId === emp.employeeId)) ||
+          Boolean(emp?.course && doc.targetCourse && (doc.targetCourse === 'all' || doc.targetCourse === emp.course));
+        return matchesStdTarget;
+      }
+      if (emp) {
+        return isAdditionalRequirementAssignedToTrainee(doc, emp);
+      }
+      return Boolean(doc.employeeId === employeeId);
     }).map((doc) => {
       if (typeof window !== 'undefined' && (!doc.files || doc.files.length === 0 || (!doc.dataUrl && !doc.fileUrl))) {
         try {
@@ -6843,24 +6952,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return updated;
     });
 
-    // Also sync to employee.submittedDocuments
-    const lowerDoc = documentId.toLowerCase();
-    let docKey: keyof TraineeDocuments | null = null;
-    if (lowerDoc.includes('internship') || lowerDoc.includes('agreement') || lowerDoc.includes('contract') || lowerDoc.includes('doc-1')) docKey = 'internshipAgreement';
-    else if (lowerDoc.includes('moa') || lowerDoc.includes('memorandum') || lowerDoc.includes('doc-2')) docKey = 'moa';
-    else if (lowerDoc.includes('consent') || lowerDoc.includes('waiver') || lowerDoc.includes('parental') || lowerDoc.includes('doc-3')) docKey = 'consent';
-    else if (lowerDoc.includes('training') || lowerDoc.includes('plan') || lowerDoc.includes('doc-4')) docKey = 'trainingPlan';
-    else if (lowerDoc.includes('pledge') || lowerDoc.includes('conduct') || lowerDoc.includes('doc-5')) docKey = 'pledgeOfConduct';
-    else if (lowerDoc.includes('medical') || lowerDoc.includes('clearance') || lowerDoc.includes('doc-6')) docKey = 'medical';
-    else if (lowerDoc.includes('application') || lowerDoc.includes('doc-7')) docKey = 'application';
-    else if (lowerDoc.includes('resume') || lowerDoc.includes('biodata') || lowerDoc.includes('bio-data') || lowerDoc.includes('cv') || lowerDoc.includes('doc-8')) docKey = 'resume';
-    else if (lowerDoc.includes('enrolment') || lowerDoc.includes('enrollment') || lowerDoc.includes('cor') || lowerDoc.includes('doc-9')) docKey = 'enrolmentForm';
-    else if (lowerDoc.includes('endorsement') || lowerDoc.includes('doc-10')) docKey = 'endorsement';
-
-    const finalKey = (docKey || documentId) as keyof TraineeDocuments;
+    // Also sync to employee.submittedDocuments (never match timestamped doc-17... IDs against standard 'doc-1'!)
+    const resolvedStdKey = resolveStandardDocKeyFromId(documentId);
+    const finalKey = (resolvedStdKey || documentId) as keyof TraineeDocuments;
+    const isStandardKey = REQUIRED_TRAINEE_DOC_KEYS.includes(finalKey as any);
+    const matchingReq = !isStandardKey
+      ? requiredDocumentsRef.current.find((r) => r.id === documentId || r.id === String(finalKey))
+      : undefined;
     const skipRemoteSync = Boolean((payload as any)?.skipRemoteEmployeeSync);
     let targetEmpForRemote: string | null = null;
     let updatedDocsForRemote: TraineeDocuments | null = null;
+    let savedDocItemForEvent: TraineeDocumentItem | null = null;
+    let savedDocStatusForEvent: Employee['documentsStatus'] | undefined = undefined;
+    let savedDocsPassedForEvent: boolean | undefined = undefined;
 
     setEmployees((prev) => {
       let matched = false;
@@ -6869,28 +6973,59 @@ export function AppProvider({ children }: { children: ReactNode }) {
         matched = true;
         targetEmpForRemote = emp.id;
         const prevDoc = emp.submittedDocuments?.[finalKey];
-        const newStatus: 'passed' | 'submitted' = prevDoc?.status === 'passed' ? 'passed' : 'submitted';
+        const newStatus: 'passed' | 'submitted' =
+          payload.verificationStatus === 'passed' || payload.status === 'approved'
+            ? 'passed'
+            : payload.verificationStatus === 'pending'
+            ? 'submitted'
+            : prevDoc?.status === 'passed'
+            ? 'passed'
+            : 'submitted';
+        const docItem: TraineeDocumentItem = {
+          ...(prevDoc || {}),
+          name: payload.fileName || prevDoc?.name || 'Uploaded Document.pdf',
+          ...(matchingReq?.title || (prevDoc as any)?.title ? { title: (prevDoc as any)?.title || matchingReq?.title } : {}),
+          dataUrl: payload.fileDataUrl || payload.fileUrl || prevDoc?.dataUrl || '',
+          fileUrl: payload.fileUrl || payload.fileDataUrl || prevDoc?.fileUrl || '',
+          size: payload.fileSize || prevDoc?.size || 0,
+          fileType: payload.fileType || prevDoc?.fileType || 'application/pdf',
+          uploadedAt: now,
+          status: newStatus,
+          description: payload.notes || payload.note || prevDoc?.description || '',
+          notes: notes || prevDoc?.notes || '',
+          source: 'portal' as const,
+          files: payload.files && payload.files.length > 0 ? payload.files : prevDoc?.files,
+        } as TraineeDocumentItem;
+        savedDocItemForEvent = docItem;
+
         const updatedDocs = {
           ...(emp.submittedDocuments || {}),
-          [finalKey]: {
-            name: payload.fileName || prevDoc?.name || 'Uploaded Document.pdf',
-            dataUrl: payload.fileDataUrl || payload.fileUrl || prevDoc?.dataUrl || '',
-            fileUrl: payload.fileUrl || payload.fileDataUrl || prevDoc?.fileUrl || '',
-            size: payload.fileSize || prevDoc?.size || 0,
-            fileType: payload.fileType || prevDoc?.fileType || 'application/pdf',
-            uploadedAt: now,
-            status: newStatus,
-            description: payload.notes || payload.note || prevDoc?.description || '',
-            notes: notes || prevDoc?.notes || '',
-            source: 'portal' as const,
-            files: payload.files && payload.files.length > 0 ? payload.files : prevDoc?.files,
-          },
+          [finalKey]: docItem,
         } as TraineeDocuments;
         updatedDocsForRemote = updatedDocs;
+
+        // Compute compliance strictly from the 10 required pre-requirements
+        const stdUploadedCount = REQUIRED_TRAINEE_DOC_KEYS.filter((k) => {
+          const item = (updatedDocs as any)[k];
+          return Boolean(item?.fileUrl || item?.dataUrl || item?.name || (Array.isArray(item?.files) && item.files.length > 0));
+        }).length;
+        const stdPassedCount = REQUIRED_TRAINEE_DOC_KEYS.filter((k) => (updatedDocs as any)[k]?.status === 'passed').length;
+        const allStdPassed = stdUploadedCount === REQUIRED_TRAINEE_DOC_KEYS.length && stdPassedCount === REQUIRED_TRAINEE_DOC_KEYS.length;
+        const nextOverallStatus: Employee['documentsStatus'] = allStdPassed
+          ? 'passed'
+          : stdUploadedCount === REQUIRED_TRAINEE_DOC_KEYS.length
+          ? 'submitted'
+          : stdUploadedCount > 0
+          ? 'partial'
+          : (emp.documentsStatus || 'pending');
+        savedDocsPassedForEvent = isStandardKey ? allStdPassed : emp.documentsPassed;
+        savedDocStatusForEvent = isStandardKey ? nextOverallStatus : emp.documentsStatus;
+
         return {
           ...emp,
           submittedDocuments: updatedDocs,
-          documentsStatus: (emp.documentsPassed ? 'passed' : 'submitted') as Employee['documentsStatus'],
+          documentsPassed: savedDocsPassedForEvent,
+          documentsStatus: savedDocStatusForEvent === 'rejected' ? 'pending' : savedDocStatusForEvent,
         };
       });
       if (matched) {
@@ -6903,26 +7038,47 @@ export function AppProvider({ children }: { children: ReactNode }) {
       supabaseService
         .saveDocumentPassStatus(targetEmpForRemote, {
           docKey: String(finalKey),
-          status: 'submitted',
-          documentsStatus: 'submitted',
+          status: savedDocItemForEvent?.status === 'passed' ? 'passed' : 'submitted',
+          allPassed: savedDocsPassedForEvent,
+          documentsStatus: savedDocStatusForEvent === 'rejected' ? 'pending' : savedDocStatusForEvent,
           submittedDocuments: updatedDocsForRemote,
+          documentItem: savedDocItemForEvent || undefined,
         })
         .catch(() => {});
     }
     try {
-      window.dispatchEvent(new CustomEvent('ojt_employee_documents_updated'));
+      window.dispatchEvent(
+        new CustomEvent('ojt_employee_documents_updated', {
+          detail: savedDocItemForEvent
+            ? {
+                employeeId: targetEmpForRemote || employeeId,
+                docKey: String(finalKey),
+                documentItem: savedDocItemForEvent,
+                submittedDocuments: updatedDocsForRemote,
+                documentsPassed: savedDocsPassedForEvent,
+                documentsStatus: savedDocStatusForEvent === 'rejected' ? 'pending' : savedDocStatusForEvent,
+              }
+            : undefined,
+        })
+      );
     } catch {}
 
     return saved;
   };
 
   const getRequiredDocumentSubmission = (documentId: string, employeeId: string): RequiredDocumentSubmission | null => {
-    // 1. Direct match in requiredDocumentSubmissions
-    const existing = requiredDocumentSubmissions.find(
-      (s) =>
-        (s.documentId === documentId || documentId.includes(s.documentId) || s.documentId.includes(documentId)) &&
-        s.employeeId === employeeId
-    );
+    // 1. Exact or explicit match in requiredDocumentSubmissions (never substring-match 'doc-1' against 'doc-17...')
+    const isCustomTimestampDoc = /^doc-\d{10,}/i.test(String(documentId || '').trim());
+    const existing = requiredDocumentSubmissions.find((s) => {
+      if (s.employeeId !== employeeId) return false;
+      if (s.documentId === documentId) return true;
+      if (isCustomTimestampDoc || /^doc-\d{10,}/i.test(String(s.documentId || ''))) {
+        return false;
+      }
+      const sStd = resolveStandardDocKeyFromId(s.documentId);
+      const dStd = resolveStandardDocKeyFromId(documentId);
+      return Boolean(sStd && dStd && sStd === dStd);
+    });
     if (existing) {
       if (!existing.fileDataUrl && typeof window !== 'undefined') {
         const cached = window.sessionStorage?.getItem(`ojt_doc_data_${existing.id || existing.documentId}`);
@@ -6939,27 +7095,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       (getCurrentEmployee()?.id === employeeId ? getCurrentEmployee() : null);
     if (emp?.submittedDocuments) {
       const lowerDoc = (documentId || '').toLowerCase();
+      const stdKey = resolveStandardDocKeyFromId(documentId);
       let matchedDocItem: TraineeDocumentItem | undefined = undefined;
-      if (lowerDoc.includes('internship') || lowerDoc.includes('agreement') || lowerDoc.includes('contract') || lowerDoc.includes('doc-1')) {
-        matchedDocItem = emp.submittedDocuments.internshipAgreement;
-      } else if (lowerDoc.includes('moa') || lowerDoc.includes('memorandum') || lowerDoc.includes('doc-2')) {
-        matchedDocItem = emp.submittedDocuments.moa;
-      } else if (lowerDoc.includes('consent') || lowerDoc.includes('waiver') || lowerDoc.includes('parental') || lowerDoc.includes('doc-3')) {
-        matchedDocItem = emp.submittedDocuments.consent || emp.submittedDocuments.parent_consent;
-      } else if (lowerDoc.includes('training') || lowerDoc.includes('plan') || lowerDoc.includes('doc-4')) {
-        matchedDocItem = emp.submittedDocuments.trainingPlan || (emp.submittedDocuments as any)?.training_plan;
-      } else if (lowerDoc.includes('pledge') || lowerDoc.includes('conduct') || lowerDoc.includes('doc-5')) {
-        matchedDocItem = emp.submittedDocuments.pledgeOfConduct;
-      } else if (lowerDoc.includes('medical') || lowerDoc.includes('clearance') || lowerDoc.includes('doc-6')) {
-        matchedDocItem = emp.submittedDocuments.medical;
-      } else if (lowerDoc.includes('application') || lowerDoc.includes('doc-7')) {
-        matchedDocItem = emp.submittedDocuments.application || (emp.submittedDocuments as any)?.applicationForm || (emp.submittedDocuments as any)?.application_letter;
-      } else if (lowerDoc.includes('resume') || lowerDoc.includes('biodata') || lowerDoc.includes('bio-data') || lowerDoc.includes('cv') || lowerDoc.includes('doc-8')) {
-        matchedDocItem = emp.submittedDocuments.resume;
-      } else if (lowerDoc.includes('enrolment') || lowerDoc.includes('enrollment') || lowerDoc.includes('cor') || lowerDoc.includes('doc-9')) {
-        matchedDocItem = emp.submittedDocuments.enrolmentForm;
-      } else if (lowerDoc.includes('endorsement') || lowerDoc.includes('doc-10')) {
-        matchedDocItem = emp.submittedDocuments.endorsement;
+      if (stdKey) {
+        matchedDocItem =
+          emp.submittedDocuments[stdKey] ||
+          (stdKey === 'consent' ? emp.submittedDocuments.parent_consent : undefined) ||
+          (stdKey === 'trainingPlan' ? (emp.submittedDocuments as any)?.training_plan : undefined) ||
+          (stdKey === 'application' ? ((emp.submittedDocuments as any)?.applicationForm || (emp.submittedDocuments as any)?.application_letter) : undefined);
       } else if (lowerDoc.includes('duties') || lowerDoc.includes('responsibilities')) {
         matchedDocItem = emp.submittedDocuments.dutiesAndResponsibilities;
       } else if (lowerDoc.includes('evaluation') && lowerDoc.includes('report')) {
@@ -6967,7 +7110,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       } else if (lowerDoc.includes('evaluation')) {
         matchedDocItem = emp.submittedDocuments.evaluationForm;
       } else {
-        // Direct key lookup
         matchedDocItem = (emp.submittedDocuments as any)[documentId];
       }
 

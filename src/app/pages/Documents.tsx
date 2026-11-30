@@ -35,9 +35,15 @@ import { useNavigate, Link } from 'react-router-dom';
 import { toast } from 'sonner';
 
 import { useApp } from '../store/AppContext';
-import { TraineeDocuments, TraineeDocumentItem, TraineeDocumentFile } from '../types';
-import { uploadDocumentToStorage, saveDocumentPassStatus, fetchEmployeeDocuments } from '../services/supabaseService';
-import { REQUIRED_TRAINEE_DOCUMENTS, REQUIRED_TRAINEE_DOC_KEYS } from '../data/documentRequirements';
+import { TraineeDocuments, TraineeDocumentItem, TraineeDocumentFile, RequiredDocument } from '../types';
+import { uploadDocumentToStorage, saveDocumentPassStatus, fetchEmployeeDocuments, fetchRequiredDocumentsFromStorage } from '../services/supabaseService';
+import {
+  REQUIRED_TRAINEE_DOCUMENTS,
+  REQUIRED_TRAINEE_DOC_KEYS,
+  getTraineeDocItem,
+  isStandardRequirementItem,
+  isAdditionalRequirementAssignedToTrainee,
+} from '../data/documentRequirements';
 import { downloadDocument, getFileCategory, resolveSafeDocumentViewUrl } from '../utils/attachmentHelper';
 import { logActivity } from '../services/activityLogService';
 import { isTraineeEnrolledAndDeployed, hasRealUploadedDocFile } from '../utils/hteLocation';
@@ -139,24 +145,41 @@ export function Documents() {
   } | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const hasLocalDocMutationRef = React.useRef(false);
+  const [liveCloudRequirements, setLiveCloudRequirements] = useState<RequiredDocument[] | null>(null);
 
-  // Proactively fetch latest institutional & departmental requirements posted by instructor on mount
+  // Proactively fetch latest institutional & departmental requirements posted by instructor on mount & live events
   useEffect(() => {
-    refreshData?.({ force: true } as any)?.catch?.(() => {});
-  }, []);
-
-  // Listen for real-time document requirements updates from instructor
-  useEffect(() => {
-    const handleUpdate = () => {
+    let mounted = true;
+    const syncReqs = () => {
+      fetchRequiredDocumentsFromStorage(true)
+        .then((docs) => {
+          if (mounted && Array.isArray(docs)) {
+            setLiveCloudRequirements(docs);
+          }
+        })
+        .catch(() => {});
       refreshData?.({ force: true } as any)?.catch?.(() => {});
     };
-    window.addEventListener('ojt_required_documents_updated', handleUpdate);
-    window.addEventListener('ojt_template_updated', handleUpdate);
-    window.addEventListener('storage', handleUpdate);
+
+    syncReqs();
+
+    const onFocusOrVisible = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      syncReqs();
+    };
+
+    window.addEventListener('ojt_required_documents_updated', syncReqs);
+    window.addEventListener('ojt_template_updated', syncReqs);
+    window.addEventListener('storage', syncReqs);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
-      window.removeEventListener('ojt_required_documents_updated', handleUpdate);
-      window.removeEventListener('ojt_template_updated', handleUpdate);
-      window.removeEventListener('storage', handleUpdate);
+      mounted = false;
+      window.removeEventListener('ojt_required_documents_updated', syncReqs);
+      window.removeEventListener('ojt_template_updated', syncReqs);
+      window.removeEventListener('storage', syncReqs);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
   }, []);
 
@@ -208,7 +231,26 @@ export function Documents() {
   };
 
   const targetEmpLookup = employee?.id || currentUser?.employeeId || currentUser?.id || 'all';
-  const customRequiredDocs = getEmployeeRequiredDocuments(targetEmpLookup);
+  const customRequiredDocs = useMemo(() => {
+    const baseDocs = getEmployeeRequiredDocuments(targetEmpLookup);
+    if (!liveCloudRequirements || liveCloudRequirements.length === 0) return baseDocs;
+    const mergedMap = new Map<string, RequiredDocument>();
+    for (const d of baseDocs) {
+      if (d?.id) mergedMap.set(d.id, d);
+    }
+    const empTarget: any = employee || (currentUser ? { id: currentUser.id, employeeId: currentUser.employeeId, course: (currentUser as any).course } : null);
+    for (const d of liveCloudRequirements) {
+      if (!d?.id) continue;
+      const isStd = isStandardRequirementItem(d, targetEmpLookup);
+      const isAssignedAddl = empTarget ? isAdditionalRequirementAssignedToTrainee(d, empTarget) : false;
+      if (!isStd && !isAssignedAddl) continue;
+      const prev = mergedMap.get(d.id);
+      // Cloud store is authoritative for live metadata/templates when not already present
+      mergedMap.set(d.id, prev ? { ...d, ...prev } : d);
+    }
+    return Array.from(mergedMap.values());
+  }, [getEmployeeRequiredDocuments, targetEmpLookup, liveCloudRequirements, employee, currentUser]);
+
   const allDocRequirements = useMemo(() => {
     // 1. Process standard 10 documents and enrich with any instructor-uploaded template
     const list: any[] = STANDARD_REQUIRED_DOCS.map((std) => {
@@ -278,17 +320,11 @@ export function Documents() {
       };
     });
 
-    // 2. Add only additional documents personally created by THIS specific trainee (never global/instructor items on login)
+    // 2. Add Additional Documents assigned to THIS existing trainee (both Instructor-published for current cohort & trainee-created)
+    //    Newly registered trainees created after an Instructor requirement was published only receive the 10 pre-requirements.
+    const empForFilter: any = employee || (currentUser ? { id: currentUser.id, employeeId: currentUser.employeeId } : null);
     for (const custom of customRequiredDocs) {
-      const isOwnTraineeCustomDoc = Boolean(
-        employee &&
-          custom.employeeId &&
-          custom.employeeId !== 'all' &&
-          (custom.employeeId === employee.id || (employee.employeeId && custom.employeeId === employee.employeeId)) &&
-          custom.uploadedBy !== 'Instructor' &&
-          !/^required document added by\b/i.test(String(custom.description || ''))
-      );
-      if (!isOwnTraineeCustomDoc) continue;
+      if (!empForFilter || !isAdditionalRequirementAssignedToTrainee(custom, empForFilter)) continue;
 
       const isAlreadyCovered = list.some((d) => {
         return (
@@ -318,13 +354,19 @@ export function Documents() {
             }
           } catch {}
         }
+        const isTraineeOwn = Boolean(
+          custom.employeeId &&
+            custom.employeeId !== 'all' &&
+            custom.uploadedBy !== 'Instructor' &&
+            !/^required document added by\b/i.test(String(custom.description || ''))
+        );
         list.push({
           key: custom.id as any,
           id: custom.id,
           num: String(list.length + 1),
           title: custom.title,
           subtitle: custom.notes || 'Additional Document',
-          desc: custom.description || 'Departmental or student uploaded credential for OJT compliance.',
+          desc: custom.description || (isTraineeOwn ? 'Custom OJT compliance document submitted by trainee.' : 'Additional departmental document added by Instructor.'),
           icon: FileText,
           color: 'from-violet-600 to-indigo-700',
           badgeColor: 'bg-violet-100 text-violet-800 border-violet-200',
@@ -333,7 +375,7 @@ export function Documents() {
           maxFileSize: custom.maxFileSize,
           allowedFileTypes: custom.allowedFileTypes,
           targetCourse: custom.targetCourse,
-          traineeAdded: Boolean(custom.employeeId && custom.employeeId !== 'all' && custom.uploadedBy !== 'Instructor'),
+          traineeAdded: isTraineeOwn,
           instructorDoc:
             customFileUrl || (customFiles && customFiles.length > 0)
               ? {
@@ -933,6 +975,7 @@ export function Documents() {
 
         const docItem: TraineeDocumentItem = {
           name: displayName,
+          ...(meta?.custom && meta?.title ? { title: meta.title } : {}),
           size: totalBytes,
           dataUrl: primaryFile.dataUrl,
           fileUrl: primaryFile.fileUrl,
@@ -943,7 +986,7 @@ export function Documents() {
           notes: cleanNotes,
           source: 'portal',
           files: filesToApply,
-        };
+        } as TraineeDocumentItem;
 
         const updatedDocs: TraineeDocuments = {
           ...baseSubmittedDocs,
@@ -957,7 +1000,13 @@ export function Documents() {
         const allDocsPassed =
           newUploadedCount === totalRequired &&
           standardDocRequirements.every((k) => (k.key === docKey ? docItem : updatedDocs[k.key])?.status === 'passed');
-        const finalDocStatus = allDocsPassed ? 'passed' : 'submitted';
+        const finalDocStatus = allDocsPassed
+          ? 'passed'
+          : newUploadedCount === totalRequired
+          ? 'submitted'
+          : newUploadedCount > 0
+          ? 'partial'
+          : 'pending';
 
         try {
           const serializedFiles = JSON.stringify(filesToApply);
@@ -1154,10 +1203,14 @@ export function Documents() {
 
   const handleRemoveDoc = (docKey: string) => {
     const meta = allDocRequirements.find((d) => d.key === docKey || d.id === docKey);
-    const isCustom = meta?.custom || meta?.traineeAdded;
+    const isTraineeCreated = Boolean(meta?.traineeAdded);
+    const isCustom = Boolean(meta?.custom || meta?.traineeAdded);
 
     if (isCustom) {
-      if (!window.confirm(`Are you sure you want to remove the document "${meta?.title || docKey}"?`)) {
+      const msg = isTraineeCreated
+        ? `Are you sure you want to remove the document "${meta?.title || docKey}"?`
+        : `Remove your uploaded file(s) from "${meta?.title || docKey}"?`;
+      if (!window.confirm(msg)) {
         return;
       }
     }
@@ -1263,7 +1316,7 @@ export function Documents() {
       } catch {}
     }
 
-    if (isCustom && deleteRequiredDocument) {
+    if (isTraineeCreated && deleteRequiredDocument) {
       deleteRequiredDocument(docKey);
     }
 
@@ -1345,6 +1398,7 @@ export function Documents() {
         notes: dialogSnapshot.notes.trim() || '',
         required: false,
         academicYear: settings?.activeAcademicYear,
+        submittedByRole: 'employee',
       });
       const docKey = createdReq?.id || `doc-custom-${Date.now()}`;
 
@@ -1845,7 +1899,7 @@ export function Documents() {
 
             {!hasFile && (
               <div className="flex items-center gap-1.5">
-                {(item.custom || item.traineeAdded) && (
+                {item.traineeAdded && (
                   <>
                     <button
                       type="button"
