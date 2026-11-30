@@ -1224,6 +1224,63 @@ function mergeHostSupervisors(
 }
 
 const recentEmployeeMutations = new Map<string, { data: Partial<Employee>; expiresAt: number }>();
+const deletedAnnouncementTombstones = new Map<string, number>();
+const deletedCommentTombstones = new Map<string, number>();
+const deletedSubmissionTombstones = new Map<string, number>();
+const recentAnnouncementMutations = new Map<string, { data: Partial<Announcement>; expiresAt: number }>();
+
+function markAnnouncementDeleted(id: string, ttlMs = 35000) {
+  if (id) deletedAnnouncementTombstones.set(id, Date.now() + ttlMs);
+}
+function isAnnouncementDeleted(id?: string): boolean {
+  if (!id) return false;
+  const exp = deletedAnnouncementTombstones.get(id);
+  if (!exp) return false;
+  if (exp > Date.now()) return true;
+  deletedAnnouncementTombstones.delete(id);
+  return false;
+}
+function markCommentDeleted(id: string, ttlMs = 35000) {
+  if (id) deletedCommentTombstones.set(id, Date.now() + ttlMs);
+}
+function isCommentDeleted(id?: string): boolean {
+  if (!id) return false;
+  const exp = deletedCommentTombstones.get(id);
+  if (!exp) return false;
+  if (exp > Date.now()) return true;
+  deletedCommentTombstones.delete(id);
+  return false;
+}
+function markSubmissionDeleted(announcementId: string, employeeId: string, ttlMs = 35000) {
+  if (announcementId && employeeId) {
+    deletedSubmissionTombstones.set(`${announcementId}::${employeeId}`, Date.now() + ttlMs);
+  }
+}
+function isSubmissionDeleted(announcementId?: string, employeeId?: string): boolean {
+  if (!announcementId || !employeeId) return false;
+  const key = `${announcementId}::${employeeId}`;
+  const exp = deletedSubmissionTombstones.get(key);
+  if (!exp) return false;
+  if (exp > Date.now()) return true;
+  deletedSubmissionTombstones.delete(key);
+  return false;
+}
+function recordAnnouncementMutation(id: string, data: Partial<Announcement>, ttlMs = 30000) {
+  if (!id) return;
+  const prev = recentAnnouncementMutations.get(id);
+  recentAnnouncementMutations.set(id, {
+    data: prev && prev.expiresAt > Date.now() ? { ...prev.data, ...data } : { ...data },
+    expiresAt: Date.now() + ttlMs,
+  });
+}
+function getActiveAnnouncementMutation(id?: string): Partial<Announcement> | null {
+  if (!id) return null;
+  const entry = recentAnnouncementMutations.get(id);
+  if (!entry) return null;
+  if (entry.expiresAt > Date.now()) return entry.data;
+  recentAnnouncementMutations.delete(id);
+  return null;
+}
 
 function recordOptimisticEmployeeMutation(keys: (string | undefined)[], data: Partial<Employee>, ttlMs = 25000) {
   const cleanData: Partial<Employee> = { ...data };
@@ -2046,18 +2103,48 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return updated;
         });
       } else if (type === 'announcement_updated' && payload.id) {
+        const inc = payload.updates || {};
+        const clearsAttachment =
+          inc.photo === '' || inc.photo === null || (Array.isArray(inc.files) && inc.files.length === 0 && !inc.photo);
+        if (clearsAttachment) {
+          try {
+            localStorage.removeItem(`ojt_announcement_files_${payload.id}`);
+          } catch {}
+        }
         setAnnouncements((prev) => {
           const updated = sortAnnouncements(
-            prev.map((a) => (a.id === payload.id ? { ...a, ...payload.updates } : a))
+            prev.map((a) => {
+              if (a.id !== payload.id) return a;
+              const next = { ...a, ...inc };
+              if (clearsAttachment) {
+                delete next.photo;
+                delete next.files;
+              }
+              return next;
+            })
           );
           saveToStorage(STORAGE_KEYS.ANNOUNCEMENTS, updated);
           return updated;
         });
       } else if (type === 'announcement_deleted' && payload.id) {
+        markAnnouncementDeleted(payload.id);
+        try {
+          localStorage.removeItem(`ojt_announcement_files_${payload.id}`);
+        } catch {}
         setAnnouncements((prev) => {
           const updated = prev.filter((a) => a.id !== payload.id);
           saveToStorage(STORAGE_KEYS.ANNOUNCEMENTS, updated);
           return updated;
+        });
+        setAnnouncementComments((prev) => {
+          const next = prev.filter((c) => c.announcementId !== payload.id);
+          saveToStorage(STORAGE_KEYS.ANNOUNCEMENT_COMMENTS, next);
+          return next;
+        });
+        setAnnouncementSubmissions((prev) => {
+          const next = prev.filter((s) => s.announcementId !== payload.id);
+          saveToStorage(STORAGE_KEYS.ANNOUNCEMENT_SUBMISSIONS, next);
+          return next;
         });
       } else if (type === 'announcement_comment' && payload.comment) {
         setAnnouncementComments((prev) => {
@@ -2066,6 +2153,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return next;
         });
       } else if (type === 'announcement_comment_deleted' && payload.announcementId && payload.commentId) {
+        markCommentDeleted(payload.commentId);
         setAnnouncementComments((prev) => {
           const next = prev.filter((c) => c.id !== payload.commentId);
           saveToStorage(STORAGE_KEYS.ANNOUNCEMENT_COMMENTS, next);
@@ -2102,6 +2190,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return next;
         });
       } else if (type === 'announcement_submission_deleted' && payload.announcementId && payload.employeeId) {
+        markSubmissionDeleted(payload.announcementId, payload.employeeId);
         try {
           localStorage.removeItem(`ojt_ann_sub_files_${payload.announcementId}_${payload.employeeId}`);
         } catch {}
@@ -2566,20 +2655,44 @@ export function AppProvider({ children }: { children: ReactNode }) {
             return merged;
           });
         }
-        if (Array.isArray(stores.announcements) && stores.announcements.length > 0) {
+        if (Array.isArray(stores.announcements)) {
           setAnnouncements((prev) => {
-            const merged = [...stores.announcements];
+            const incomingFiltered = stores.announcements
+              .filter((a: Announcement) => a && !isAnnouncementDeleted(a.id))
+              .map((a: Announcement) => {
+                const pendingMut = getActiveAnnouncementMutation(a.id);
+                if (!pendingMut) return a;
+                const next = { ...a, ...pendingMut };
+                if (
+                  pendingMut.photo === ('' as any) ||
+                  pendingMut.photo === (null as any) ||
+                  (Array.isArray(pendingMut.files) && pendingMut.files.length === 0 && !pendingMut.photo)
+                ) {
+                  delete next.photo;
+                  delete next.files;
+                }
+                return next;
+              });
+            const merged = [...incomingFiltered];
             for (const p of prev) {
-              if (!merged.some((m) => m.id === p.id)) merged.push(p);
+              if (isAnnouncementDeleted(p.id)) continue;
+              // Keep only unsynced optimistic local announcements (`ann-*`) while their POST is still in-flight
+              if (String(p.id).startsWith('ann-') && !merged.some((m) => m.id === p.id)) {
+                merged.push(p);
+              }
             }
             const sorted = sortAnnouncements(merged);
             saveToStorage(STORAGE_KEYS.ANNOUNCEMENTS, sorted);
             return sorted;
           });
-          const fromAnn = extractCommentsFromAnnouncements(stores.announcements);
+          const fromAnn = extractCommentsFromAnnouncements(stores.announcements).filter(
+            (c) => !isCommentDeleted(c.id) && !isAnnouncementDeleted(c.announcementId)
+          );
           if (fromAnn.length > 0) {
             setAnnouncementComments((prev) => {
-              const merged = deduplicateComments([...fromAnn, ...prev]);
+              const merged = deduplicateComments(
+                [...fromAnn, ...prev].filter((c) => !isCommentDeleted(c.id) && !isAnnouncementDeleted(c.announcementId))
+              );
               saveToStorage(STORAGE_KEYS.ANNOUNCEMENT_COMMENTS, merged);
               return merged;
             });
@@ -5954,18 +6067,48 @@ export function AppProvider({ children }: { children: ReactNode }) {
     });
 
     supabaseService.broadcastLiveEvent('announcement_created', newAnn);
-    supabaseService.saveAnnouncementsToStorage([newAnn]).catch(() => {});
 
     if (useSupabase) {
       supabaseService
         .createAnnouncement(dataWithAY)
         .then((created) => {
           if (created) {
+            // If Instructor deleted this announcement while POST was in-flight, immediately delete the created DB row and do NOT resurrect it!
+            if (isAnnouncementDeleted(newAnn.id)) {
+              markAnnouncementDeleted(created.id);
+              try {
+                localStorage.removeItem(`ojt_announcement_files_${newAnn.id}`);
+                localStorage.removeItem(`ojt_announcement_files_${created.id}`);
+              } catch {}
+              supabaseService.broadcastLiveEvent('announcement_deleted', { id: created.id });
+              supabaseService.deleteAnnouncement(created.id).catch(() => {});
+              return;
+            }
+            const pendingMut = getActiveAnnouncementMutation(newAnn.id);
+            const clearsAttachment =
+              pendingMut &&
+              (pendingMut.photo === ('' as any) ||
+                pendingMut.photo === (null as any) ||
+                (Array.isArray(pendingMut.files) && pendingMut.files.length === 0 && !pendingMut.photo));
+
             const enrichedCreated: Announcement = {
               ...created,
-              files: created.files || newAnn.files,
+              ...(pendingMut || {}),
+              files: clearsAttachment ? undefined : (pendingMut?.files ?? created.files ?? newAnn.files),
+              photo: clearsAttachment ? undefined : (pendingMut?.photo ?? created.photo),
             };
-            if (enrichedCreated.files && enrichedCreated.files.length > 0) {
+            if (clearsAttachment) {
+              delete enrichedCreated.photo;
+              delete enrichedCreated.files;
+              try {
+                localStorage.removeItem(`ojt_announcement_files_${newAnn.id}`);
+                localStorage.removeItem(`ojt_announcement_files_${enrichedCreated.id}`);
+              } catch {}
+              if (pendingMut) {
+                recordAnnouncementMutation(created.id, pendingMut);
+                supabaseService.updateAnnouncement(created.id, pendingMut).catch(() => {});
+              }
+            } else if (enrichedCreated.files && enrichedCreated.files.length > 0) {
               try {
                 localStorage.setItem(`ojt_announcement_files_${enrichedCreated.id}`, JSON.stringify(enrichedCreated.files));
               } catch {}
@@ -6038,38 +6181,69 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateAnnouncement = (id: string, data: Partial<Announcement>) => {
-    if (data.files && data.files.length > 0) {
+    const clearsAttachment =
+      data.photo === '' ||
+      data.photo === (null as any) ||
+      (Array.isArray(data.files) && data.files.length === 0 && !data.photo);
+
+    if (clearsAttachment) {
+      try {
+        localStorage.removeItem(`ojt_announcement_files_${id}`);
+      } catch {}
+    } else if (data.files && data.files.length > 0) {
       try {
         localStorage.setItem(`ojt_announcement_files_${id}`, JSON.stringify(data.files));
       } catch {}
     }
+
+    recordAnnouncementMutation(id, data, 30000);
+
     setAnnouncements((prev) => {
-      const updated = prev.map((a) => (a.id === id ? { ...a, ...data } : a));
+      const updated = prev.map((a) => {
+        if (a.id !== id) return a;
+        const next: Announcement = { ...a, ...data };
+        if (clearsAttachment) {
+          delete next.photo;
+          delete next.files;
+        }
+        return next;
+      });
       saveToStorage(STORAGE_KEYS.ANNOUNCEMENTS, updated);
-      try {
-        window.dispatchEvent(new Event('storage'));
-      } catch {}
       return updated;
     });
 
     supabaseService.broadcastLiveEvent('announcement_updated', { id, updates: data });
 
-    if (useSupabase) {
-      supabaseService.updateAnnouncement(id, data);
+    if (useSupabase && !String(id).startsWith('ann-')) {
+      void supabaseService.updateAnnouncement(id, data);
     }
   };
 
   const deleteAnnouncement = (id: string) => {
+    markAnnouncementDeleted(id);
+    try {
+      localStorage.removeItem(`ojt_announcement_files_${id}`);
+    } catch {}
     setAnnouncements((prev) => {
       const updated = prev.filter((a) => a.id !== id);
       saveToStorage(STORAGE_KEYS.ANNOUNCEMENTS, updated);
       return updated;
     });
+    setAnnouncementComments((prev) => {
+      const next = prev.filter((c) => c.announcementId !== id);
+      saveToStorage(STORAGE_KEYS.ANNOUNCEMENT_COMMENTS, next);
+      return next;
+    });
+    setAnnouncementSubmissions((prev) => {
+      const next = prev.filter((s) => s.announcementId !== id);
+      saveToStorage(STORAGE_KEYS.ANNOUNCEMENT_SUBMISSIONS, next);
+      return next;
+    });
 
     supabaseService.broadcastLiveEvent('announcement_deleted', { id });
 
-    if (useSupabase) {
-      supabaseService.deleteAnnouncement(id);
+    if (useSupabase && !String(id).startsWith('ann-')) {
+      void supabaseService.deleteAnnouncement(id);
     }
   };
 
@@ -6190,28 +6364,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const deleteAnnouncementSubmission = async (announcementId: string, employeeId: string): Promise<boolean> => {
+    markSubmissionDeleted(announcementId, employeeId);
     try {
       localStorage.removeItem(`ojt_ann_sub_files_${announcementId}_${employeeId}`);
     } catch {}
     setAnnouncementSubmissions((prev) => {
       const next = prev.filter((s) => !(s.announcementId === announcementId && s.employeeId === employeeId));
       saveToStorage(STORAGE_KEYS.ANNOUNCEMENT_SUBMISSIONS, next);
-      try {
-        window.dispatchEvent(new Event('storage'));
-      } catch {}
       return next;
     });
 
     supabaseService.broadcastLiveEvent('announcement_submission_deleted', { announcementId, employeeId });
 
     if (useSupabase) {
-      await supabaseService.deleteAnnouncementSubmission(announcementId, employeeId);
+      void supabaseService.deleteAnnouncementSubmission(announcementId, employeeId);
     }
 
     return true;
   };
 
   const getAnnouncementSubmission = (announcementId: string, employeeId: string): AnnouncementSubmission | null => {
+    if (isSubmissionDeleted(announcementId, employeeId)) return null;
     const sub =
       announcementSubmissions.find((s) => s.announcementId === announcementId && s.employeeId === employeeId) || null;
     if (!sub) return null;
@@ -6320,18 +6493,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const getAnnouncementComments = (announcementId: string): AnnouncementComment[] => {
-    return deduplicateComments(announcementComments.filter((c) => c.announcementId === announcementId));
+    return deduplicateComments(
+      announcementComments.filter((c) => c.announcementId === announcementId && !isCommentDeleted(c.id))
+    );
   };
 
   const deleteAnnouncementComment = async (announcementId: string, commentId: string): Promise<boolean> => {
-    // 1. Remove from local comments state & localStorage
+    markCommentDeleted(commentId);
+    // 1. Instant synchronous local state removal (< 5ms)
     setAnnouncementComments((prev) => {
       const next = prev.filter((c) => c.id !== commentId);
       saveToStorage(STORAGE_KEYS.ANNOUNCEMENT_COMMENTS, next);
       return next;
     });
 
-    // 2. Remove from announcement.comments JSON
+    // 2. Remove from announcement.comments JSON in local state
     const currentAnn = announcements.find((a) => a.id === announcementId);
     let updatedComments: AnnouncementComment[] = [];
     if (currentAnn?.comments && typeof currentAnn.comments === 'string') {
@@ -6340,9 +6516,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (Array.isArray(parsed)) {
           updatedComments = parsed.filter((c: AnnouncementComment) => c.id !== commentId);
         }
-      } catch {
-        // Non-JSON comment string
-      }
+      } catch {}
     } else {
       updatedComments = announcementComments.filter((c) => c.announcementId === announcementId && c.id !== commentId);
     }
@@ -6358,11 +6532,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     supabaseService.broadcastLiveEvent('announcement_comment_deleted', { announcementId, commentId });
 
     if (useSupabase) {
-      try {
-        await supabaseService.updateAnnouncement(announcementId, { comments: commentsJson });
-      } catch (err) {
-        console.warn('Error deleting comment in Supabase:', err);
-      }
+      void supabaseService.deleteAnnouncementCommentRemote(announcementId, commentId);
     }
 
     return true;

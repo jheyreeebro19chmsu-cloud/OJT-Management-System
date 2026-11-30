@@ -126,8 +126,10 @@ export function HTEAnnouncements() {
   // Active polling & storage listener to immediately display announcements posted by Instructor or HTE
   useEffect(() => {
     refreshData?.({ force: true }).catch(() => {});
-    const onStorage = () => {
-      refreshData?.({ force: true }).catch(() => {});
+    const onStorage = (e: Event) => {
+      if (e instanceof StorageEvent && e.key) {
+        refreshData?.({ force: true }).catch(() => {});
+      }
     };
     window.addEventListener('storage', onStorage);
     const interval = setInterval(() => {
@@ -872,8 +874,25 @@ export function HTEAnnouncements() {
 
               {/* Attachment Display (Pictures, PDF, Docs) */}
               {(ann.photo || (ann.files && ann.files.length > 0)) && (
-                <div className="mb-4">
+                <div className="mb-4 space-y-1.5">
                   <AnnouncementAttachmentView photo={ann.photo} files={ann.files} allowDownload={true} />
+                  {userIsAuthor && (
+                    <div className="flex justify-start no-print">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm('Remove the uploaded file(s) from this announcement?')) {
+                            updateAnnouncement(ann.id, { photo: '' as any, files: [] });
+                            toast.success('Uploaded file(s) removed from announcement!');
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 text-[11px] font-bold transition-colors cursor-pointer"
+                      >
+                        <Trash2 size={11} />
+                        Remove Uploaded File(s)
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -942,9 +961,9 @@ export function HTEAnnouncements() {
                                 <button
                                   type="button"
                                   title="Delete trainee upload across all accounts"
-                                  onClick={async () => {
+                                  onClick={() => {
                                     if (window.confirm('Delete this trainee upload/submission across all accounts?')) {
-                                      await deleteAnnouncementSubmission(ann.id, sub.employeeId);
+                                      void deleteAnnouncementSubmission(ann.id, sub.employeeId);
                                       toast.success('Trainee submission deleted!');
                                     }
                                   }}
@@ -1000,9 +1019,9 @@ export function HTEAnnouncements() {
                             <button
                               type="button"
                               title="Delete comment across all accounts"
-                              onClick={async () => {
+                              onClick={() => {
                                 if (window.confirm('Delete this comment across all accounts?')) {
-                                  await deleteAnnouncementComment(ann.id, c.id);
+                                  void deleteAnnouncementComment(ann.id, c.id);
                                   toast.success('Comment deleted!');
                                 }
                               }}

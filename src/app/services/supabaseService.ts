@@ -3493,23 +3493,29 @@ export async function updateAnnouncement(id: string, updates: Partial<Announceme
   if (updates.isPinned !== undefined) supabaseUpdates.is_pinned = updates.isPinned;
   if (updates.expiresAt !== undefined) supabaseUpdates.expires_at = updates.expiresAt;
   if ((updates as any).academicYear !== undefined) supabaseUpdates.academic_year = (updates as any).academicYear;
-  if (updates.photo !== undefined) supabaseUpdates.photo = updates.photo;
-  if (updates.files !== undefined && updates.files.length > 0) {
-    const first = updates.files[0];
-    const url = first.fileUrl || first.dataUrl || (typeof supabaseUpdates.photo === 'string' ? supabaseUpdates.photo : '');
-    supabaseUpdates.photo = JSON.stringify({
-      url,
-      name: first.name || 'Attachment',
-      type: (first.fileType || '').startsWith('image/')
-        ? 'image'
-        : (first.fileType || '').includes('pdf') || (first.name || '').toLowerCase().endsWith('.pdf')
-        ? 'pdf'
-        : 'doc',
-      size: first.size ? formatFileSize(Number(first.size)) : '',
-      files: updates.files,
-    });
-    supabaseUpdates.files = updates.files;
+  if (updates.photo !== undefined) supabaseUpdates.photo = updates.photo || null;
+  if (updates.files !== undefined) {
+    if (updates.files.length > 0) {
+      const first = updates.files[0];
+      const url = first.fileUrl || first.dataUrl || (typeof supabaseUpdates.photo === 'string' ? supabaseUpdates.photo : '');
+      supabaseUpdates.photo = JSON.stringify({
+        url,
+        name: first.name || 'Attachment',
+        type: (first.fileType || '').startsWith('image/')
+          ? 'image'
+          : (first.fileType || '').includes('pdf') || (first.name || '').toLowerCase().endsWith('.pdf')
+          ? 'pdf'
+          : 'doc',
+        size: first.size ? formatFileSize(Number(first.size)) : '',
+        files: updates.files,
+      });
+      supabaseUpdates.files = updates.files;
+    } else if (!updates.photo) {
+      supabaseUpdates.photo = null;
+      supabaseUpdates.files = [];
+    }
   }
+  _storesBootstrapCache = { data: null, expiresAt: 0 };
   if (updates.reminder !== undefined) supabaseUpdates.reminder = updates.reminder;
   if (updates.deadlineAt !== undefined) supabaseUpdates.deadline_at = updates.deadlineAt;
   if (updates.comments !== undefined) supabaseUpdates.comments = updates.comments;
@@ -3544,8 +3550,9 @@ export async function updateAnnouncement(id: string, updates: Partial<Announceme
 
 export async function deleteAnnouncement(id: string): Promise<boolean> {
   if (!isSupabaseConfigured()) return false;
+  _storesBootstrapCache = { data: null, expiresAt: 0 };
 
-  // 1. Primary path: Service role endpoint /api/announcements (bypasses RLS)
+  // 1. Primary path: Service role endpoint /api/announcements (bypasses RLS + cleans announcements_store.json)
   try {
     const res = await fetch(`/api/announcements?id=${encodeURIComponent(id)}`, {
       method: 'DELETE',
@@ -3565,6 +3572,25 @@ export async function deleteAnnouncement(id: string): Promise<boolean> {
     return false;
   }
 
+  return true;
+}
+
+export async function deleteAnnouncementCommentRemote(announcementId: string, commentId: string): Promise<boolean> {
+  _storesBootstrapCache = { data: null, expiresAt: 0 };
+  try {
+    const res = await fetch(
+      `/api/announcements?action=delete-comment&id=${encodeURIComponent(announcementId)}&commentId=${encodeURIComponent(commentId)}`,
+      { method: 'DELETE' }
+    );
+    if (res.ok) {
+      return true;
+    }
+  } catch {}
+
+  if (!isSupabaseConfigured()) return true;
+  try {
+    await supabase.from('announcement_comments').delete().eq('id', commentId);
+  } catch {}
   return true;
 }
 
@@ -3644,6 +3670,16 @@ export async function createAnnouncementSubmission(submission: Omit<Announcement
 }
 
 export async function deleteAnnouncementSubmission(announcementId: string, employeeId: string): Promise<boolean> {
+  try {
+    const res = await fetch(
+      `/api/announcements?action=delete-submission&announcementId=${encodeURIComponent(announcementId)}&employeeId=${encodeURIComponent(employeeId)}`,
+      { method: 'DELETE' }
+    );
+    if (res.ok) {
+      return true;
+    }
+  } catch {}
+
   if (!isSupabaseConfigured()) return true;
 
   try {

@@ -143,8 +143,10 @@ export function Announcements() {
   // Active polling & storage listener to immediately display announcements posted by Instructor or HTE
   useEffect(() => {
     refreshData?.({ force: true }).catch(() => {});
-    const onStorage = () => {
-      refreshData?.({ force: true }).catch(() => {});
+    const onStorage = (e: Event) => {
+      if (e instanceof StorageEvent && e.key) {
+        refreshData?.({ force: true }).catch(() => {});
+      }
     };
     window.addEventListener('storage', onStorage);
     const interval = setInterval(() => {
@@ -1345,11 +1347,30 @@ export function Announcements() {
                 </div>
               </div>
               {(announcement.photo || (announcement.files && announcement.files.length > 0)) && (
-                <AnnouncementAttachmentView
-                  photo={announcement.photo}
-                  files={announcement.files}
-                  allowDownload={true}
-                />
+                <div className="space-y-1.5">
+                  <AnnouncementAttachmentView
+                    photo={announcement.photo}
+                    files={announcement.files}
+                    allowDownload={true}
+                  />
+                  {isInstructor && (
+                    <div className="flex justify-start no-print">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm('Remove the uploaded file(s) from this announcement?')) {
+                            updateAnnouncement(announcement.id, { photo: '' as any, files: [] });
+                            toast.success('Uploaded file(s) removed from announcement!');
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 text-[11px] font-bold transition-colors cursor-pointer"
+                      >
+                        <Trash2 size={11} />
+                        Remove Uploaded File(s)
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
               {announcement.reminder && (
                 <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-2">
@@ -1390,9 +1411,9 @@ export function Announcements() {
                           </p>
                           <button
                             type="button"
-                            onClick={async () => {
+                            onClick={() => {
                               if (window.confirm('Delete your uploaded file(s) and response?')) {
-                                await deleteAnnouncementSubmission(announcement.id, activeUser.id);
+                                void deleteAnnouncementSubmission(announcement.id, activeUser.id);
                                 setMessageDrafts((prev) => ({ ...prev, [announcement.id]: '' }));
                                 setFilesDrafts((prev) => ({ ...prev, [announcement.id]: [] }));
                                 toast.success('Submission deleted and synced!');
@@ -1587,9 +1608,9 @@ export function Announcements() {
                                 <button
                                   type="button"
                                   title="Delete comment"
-                                  onClick={async () => {
+                                  onClick={() => {
                                     if (window.confirm('Delete this comment?')) {
-                                      await deleteAnnouncementComment(announcement.id, c.id);
+                                      void deleteAnnouncementComment(announcement.id, c.id);
                                       toast.success('Comment deleted!');
                                     }
                                   }}

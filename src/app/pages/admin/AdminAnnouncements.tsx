@@ -173,8 +173,10 @@ export function AdminAnnouncements() {
   // Active polling & storage listener to synchronize announcements live across accounts
   useEffect(() => {
     refreshData?.({ force: true }).catch(() => {});
-    const onStorage = () => {
-      refreshData?.({ force: true }).catch(() => {});
+    const onStorage = (e: Event) => {
+      if (e instanceof StorageEvent && e.key) {
+        refreshData?.({ force: true }).catch(() => {});
+      }
     };
     window.addEventListener('storage', onStorage);
     const interval = setInterval(() => {
@@ -362,12 +364,13 @@ export function AdminAnnouncements() {
         );
       }
 
+      const clearedAllAttachments = Boolean(editIdSnapshot && resolvedFiles.length === 0 && !formSnapshot.photo);
       const finalPhoto =
         resolvedFiles.length > 0 ? serializeAdminAnnFiles(resolvedFiles) : data.photo;
       const finalData = {
         ...data,
-        photo: finalPhoto || undefined,
-        files: resolvedFiles.length > 0 ? resolvedFiles : data.files,
+        photo: clearedAllAttachments ? ('' as any) : (finalPhoto || undefined),
+        files: clearedAllAttachments ? [] : (resolvedFiles.length > 0 ? resolvedFiles : data.files),
       };
 
       if (editIdSnapshot) {
@@ -876,7 +879,25 @@ export function AdminAnnouncements() {
                       </div>
                       <p className="text-sm text-gray-600 mt-1.5 leading-relaxed">{ann.content}</p>
                       {(ann.photo || (ann.files && ann.files.length > 0)) && (
-                        <AnnouncementAttachmentView photo={ann.photo} files={ann.files} allowDownload={true} />
+                        <div className="space-y-1.5">
+                          <AnnouncementAttachmentView photo={ann.photo} files={ann.files} allowDownload={true} />
+                          <div className="flex justify-start no-print">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (window.confirm('Remove the uploaded file(s) from this announcement?')) {
+                                  updateAnnouncement(ann.id, { photo: '' as any, files: [] });
+                                  toast.success('Uploaded file(s) removed from announcement!');
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 text-[11px] font-bold transition-colors cursor-pointer"
+                              title="Remove uploaded file(s) from this announcement"
+                            >
+                              <Trash2 size={11} />
+                              Remove Uploaded File(s)
+                            </button>
+                          </div>
+                        </div>
                       )}
                       {ann.reminder && (
                         <p className="text-xs mt-2 text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1">
@@ -1048,9 +1069,9 @@ export function AdminAnnouncements() {
                                         <button
                                           type="button"
                                           title="Delete trainee upload & response across all accounts"
-                                          onClick={async () => {
+                                          onClick={() => {
                                             if (window.confirm('Delete this trainee upload/submission across all accounts?')) {
-                                              await deleteAnnouncementSubmission(ann.id, sub.employeeId);
+                                              void deleteAnnouncementSubmission(ann.id, sub.employeeId);
                                               toast.success('Trainee submission deleted!');
                                             }
                                           }}
@@ -1097,9 +1118,9 @@ export function AdminAnnouncements() {
                                   <button
                                     type="button"
                                     title="Delete comment across all accounts"
-                                    onClick={async () => {
+                                    onClick={() => {
                                       if (window.confirm('Delete this comment across all accounts?')) {
-                                        await deleteAnnouncementComment(ann.id, c.id);
+                                        void deleteAnnouncementComment(ann.id, c.id);
                                         toast.success('Comment deleted!');
                                       }
                                     }}

@@ -256,9 +256,15 @@ export default async function handler(req, res) {
       const formattedDb = (dbRecords || []).map(formatAnnouncement);
       const combined = [...formattedDb];
       for (const s of storageRecords) {
-        // When DB query succeeded, only merge local fallback non-UUID announcements from storage
-        // so announcements deleted from the SQL table never resurrect from stale storage snapshots
+        // When DB query succeeded, skip UUID rows AND skip optimistic ann-* ghosts that already match a saved DB row
         if (dbSucceeded && isUuid(s?.id)) continue;
+        if (
+          dbSucceeded &&
+          String(s?.id || '').startsWith('ann-') &&
+          combined.some((c) => c.title === s.title && c.createdBy === s.createdBy)
+        ) {
+          continue;
+        }
         if (!combined.some((c) => c.id === s.id)) {
           combined.push(s);
         }
@@ -273,7 +279,8 @@ export default async function handler(req, res) {
         if (diff !== 0) return diff;
         return String(b.id || '').localeCompare(String(a.id || ''), undefined, { numeric: true });
       });
-      _announcementsListCache = { data: formatted, expiresAt: Date.now() + 4000 };
+      _announcementsListCache = { data: formatted, expiresAt: Date.now() + 2000 };
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
       return sendJson(res, 200, formatted);
     }
 
@@ -471,22 +478,28 @@ export default async function handler(req, res) {
       if (body.academicYear !== undefined || body.academic_year !== undefined) {
         updates.academic_year = body.academicYear ?? body.academic_year;
       }
-      if (body.photo !== undefined) updates.photo = await scrubAnnouncementBlobs(body.photo, `put_${id}`);
-      if (body.files !== undefined && Array.isArray(body.files) && body.files.length > 0) {
-        const cleanFiles = await scrubAnnouncementBlobs(body.files, `putf_${id}`);
-        const first = cleanFiles[0];
-        const url = first.fileUrl || first.dataUrl || (typeof updates.photo === 'string' ? updates.photo : '');
-        updates.photo = JSON.stringify({
-          url,
-          name: first.name || 'Attachment',
-          type: (first.fileType || '').startsWith('image/')
-            ? 'image'
-            : (first.fileType || '').includes('pdf') || (first.name || '').toLowerCase().endsWith('.pdf')
-            ? 'pdf'
-            : 'doc',
-          size: first.size || '',
-          files: cleanFiles,
-        });
+      if (body.photo !== undefined) {
+        updates.photo = body.photo ? await scrubAnnouncementBlobs(body.photo, `put_${id}`) : null;
+      }
+      if (body.files !== undefined && Array.isArray(body.files)) {
+        if (body.files.length > 0) {
+          const cleanFiles = await scrubAnnouncementBlobs(body.files, `putf_${id}`);
+          const first = cleanFiles[0];
+          const url = first.fileUrl || first.dataUrl || (typeof updates.photo === 'string' ? updates.photo : '');
+          updates.photo = JSON.stringify({
+            url,
+            name: first.name || 'Attachment',
+            type: (first.fileType || '').startsWith('image/')
+              ? 'image'
+              : (first.fileType || '').includes('pdf') || (first.name || '').toLowerCase().endsWith('.pdf')
+              ? 'pdf'
+              : 'doc',
+            size: first.size || '',
+            files: cleanFiles,
+          });
+        } else if (!body.photo) {
+          updates.photo = null;
+        }
       }
       if (body.reminder !== undefined) updates.reminder = body.reminder;
       if (body.deadlineAt !== undefined || body.deadline_at !== undefined) {
@@ -529,25 +542,115 @@ export default async function handler(req, res) {
       return sendJson(res, 200, updatedFormatted || { success: true });
     }
 
-    // DELETE: Delete announcement
+    // DELETE: Delete announcement, comment, or trainee submission
     if (req.method === 'DELETE') {
       _announcementsListCache = { data: null, expiresAt: 0 };
       const body = await parseBody(req);
+      const action = getQueryParam(req, 'action') || body?.action;
       const id = getQueryParam(req, 'id') || body?.id;
+      const commentId = getQueryParam(req, 'commentId') || body?.commentId;
+      const announcementId = getQueryParam(req, 'announcementId') || body?.announcementId || id;
+      const employeeId = getQueryParam(req, 'employeeId') || body?.employeeId;
+
+      if (action === 'delete-submission' || (announcementId && employeeId && !commentId)) {
+        try {
+          await supabase
+            .from('announcement_submissions')
+            .delete()
+            .eq('announcement_id', announcementId)
+            .eq('employee_id', employeeId);
+        } catch {}
+        return sendJson(res, 200, { success: true });
+      }
+
+      if (action === 'delete-comment' || commentId) {
+        if (!commentId) {
+          return sendJson(res, 400, { error: 'Missing commentId' });
+        }
+        try {
+          await supabase.from('announcement_comments').delete().eq('id', commentId);
+        } catch {}
+        if (announcementId && isUuid(announcementId)) {
+          try {
+            const { data: annRow } = await supabase
+              .from('announcements')
+              .select('comments')
+              .eq('id', announcementId)
+              .maybeSingle();
+            if (annRow?.comments && typeof annRow.comments === 'string') {
+              const parsed = JSON.parse(annRow.comments);
+              if (Array.isArray(parsed)) {
+                const nextComments = parsed.filter((c) => c?.id !== commentId);
+                await supabase
+                  .from('announcements')
+                  .update({ comments: nextComments.length > 0 ? JSON.stringify(nextComments) : null })
+                  .eq('id', announcementId);
+              }
+            }
+          } catch {}
+        }
+        const existingList = await readStorageAnnouncements();
+        let changed = false;
+        const nextList = existingList.map((a) => {
+          if (announcementId && a.id !== announcementId) return a;
+          if (!a.comments || typeof a.comments !== 'string') return a;
+          try {
+            const parsed = JSON.parse(a.comments);
+            if (Array.isArray(parsed) && parsed.some((c) => c?.id === commentId)) {
+              changed = true;
+              const nextComments = parsed.filter((c) => c?.id !== commentId);
+              return { ...a, comments: nextComments.length > 0 ? JSON.stringify(nextComments) : null };
+            }
+          } catch {}
+          return a;
+        });
+        if (changed) {
+          await writeStorageAnnouncements(nextList);
+        }
+        return sendJson(res, 200, { success: true });
+      }
+
       if (!id) {
         return sendJson(res, 400, { error: 'Missing announcement id' });
       }
 
+      let deletedTitle = null;
+      let deletedCreatedBy = null;
       if (isUuid(id)) {
-        const { error } = await supabase.from('announcements').delete().eq('id', id);
+        try {
+          const { data: existingRow } = await supabase
+            .from('announcements')
+            .select('title, created_by')
+            .eq('id', id)
+            .maybeSingle();
+          deletedTitle = existingRow?.title || null;
+          deletedCreatedBy = existingRow?.created_by || null;
+        } catch {}
+
+        const [{ error }] = await Promise.all([
+          supabase.from('announcements').delete().eq('id', id),
+          supabase.from('announcement_comments').delete().eq('announcement_id', id).then(() => {}, () => {}),
+          supabase.from('announcement_submissions').delete().eq('announcement_id', id).then(() => {}, () => {}),
+        ]);
         if (error) {
           return sendJson(res, 500, { error: error.message });
         }
       }
 
-      // Also purge from storage mirror so deleted announcements never reappear
+      // Also purge from storage mirror (including any optimistic ann-* ghost copy) so deleted announcements never reappear
       const existingList = await readStorageAnnouncements();
-      const filtered = existingList.filter((a) => a.id !== id);
+      const filtered = existingList.filter((a) => {
+        if (a.id === id) return false;
+        if (
+          deletedTitle &&
+          String(a.id || '').startsWith('ann-') &&
+          a.title === deletedTitle &&
+          (!deletedCreatedBy || a.createdBy === deletedCreatedBy)
+        ) {
+          return false;
+        }
+        return true;
+      });
       if (filtered.length !== existingList.length) {
         await writeStorageAnnouncements(filtered);
       }

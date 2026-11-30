@@ -336,7 +336,7 @@ export default async function handler(req, res) {
           readSettingsJsonFast('requirements_store.json', [], forceFresh),
           readSettingsJsonFast('monitoring_reports_store.json', []),
           readSettingsJsonFast('evaluations_store.json', []),
-          readSettingsJsonFast('announcements_store.json', []),
+          readSettingsJsonFast('announcements_store.json', [], forceFresh),
           readSettingsJsonFast('dttr_store.json', { monthlyDttrs: [], timeRecords: [] }),
           readSettingsJsonFast('academic_settings_store.json', null),
         ]);
@@ -1122,10 +1122,17 @@ export default async function handler(req, res) {
           } catch { }
 
           const incoming = Array.isArray(body.announcements) ? body.announcements : (body.announcement ? [body.announcement] : []);
-          const merged = [...incoming];
-          for (const item of existingList) {
-            if (!merged.some((m) => m.id === item.id)) {
-              merged.push(item);
+          const deleteId = body.deleteId || null;
+          let merged;
+          if (body.replace === true) {
+            merged = incoming.filter((item) => item && item.id !== deleteId);
+          } else {
+            merged = [...incoming];
+            for (const item of existingList) {
+              if (deleteId && item.id === deleteId) continue;
+              if (!merged.some((m) => m.id === item.id)) {
+                merged.push(item);
+              }
             }
           }
 
