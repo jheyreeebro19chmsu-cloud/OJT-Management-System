@@ -262,7 +262,7 @@ export function Login() {
 
     try {
       sessionStorage.removeItem('ojt_oauth_redirecting');
-    } catch {}
+    } catch { }
 
     // Pre-resolve the direct Google Account Chooser URL in background so clicking Continue with Google redirects in 0ms!
     if (isSupabaseConfigured()) {
@@ -323,10 +323,21 @@ export function Login() {
       }
     } else {
       let detailedError = '';
+      let shouldRedirectToRegister = false;
       try {
         detailedError = sessionStorage.getItem('ojt_last_login_error') || '';
         sessionStorage.removeItem('ojt_last_login_error');
-      } catch {}
+        if (sessionStorage.getItem('ojt_account_removed_redirect') === '1') {
+          sessionStorage.removeItem('ojt_account_removed_redirect');
+          shouldRedirectToRegister = true;
+        }
+      } catch { }
+      if (shouldRedirectToRegister) {
+        toast.info('Account not found in the system. Please complete a new registration.');
+        setLoading(false);
+        navigate('/register?role=trainee');
+        return;
+      }
       setError(detailedError || 'Wrong credentials. Invalid email or password. Please try again.');
     }
     setLoading(false);

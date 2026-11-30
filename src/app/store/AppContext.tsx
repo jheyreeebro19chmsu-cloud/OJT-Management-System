@@ -1850,6 +1850,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
                   return merged;
                 });
 
+                // If the currently stored Trainee account was deleted by an Instructor, revoke session & redirect to /register!
+                const curU = currentUserRef.current;
+                if (curU && curU.role === 'employee' && !getActiveOptimisticMutation(curU as any)) {
+                  const stillExists = emp.some(
+                    (e) =>
+                      e.id === curU.id ||
+                      (e.employeeId && (e.employeeId === curU.employeeId || e.employeeId === curU.id)) ||
+                      (curU.email && e.email && normalizeEmail(e.email) === normalizeEmail(curU.email))
+                  );
+                  if (!stillExists) {
+                    clearAuthStorage();
+                    setRawCurrentUser(null);
+                    supabase.auth.signOut().catch(() => {});
+                    toast.error('Your account was removed from the system. Please start a new registration.');
+                    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/app')) {
+                      window.location.replace('/register?role=trainee');
+                    }
+                  }
+                }
+
                 // Auto-discover academic years from loaded employees (e.g. '2026-2027')
                 const employeeAYs = Array.from(new Set(
                   emp.map((e) => e.academicYear).filter((ay): ay is string => Boolean(ay && /^\d{4}-\d{4}$/.test(ay)))
@@ -2352,7 +2372,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
           clearAuthStorage();
           setRawCurrentUser(null);
           supabase.auth.signOut().catch(() => {});
-          toast.error('Your account has been removed from the system.');
+          toast.error('Your account has been removed from the system. Redirecting to registration...');
+          if (typeof window !== 'undefined') {
+            window.location.replace('/register?role=trainee');
+          }
         }
       } else if (type === 'attendance_updated' && payload.record) {
         setTimeRecords((prev) => {
@@ -3273,6 +3296,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
           }
 
           return finalizeLoggedInUser(matchedEmp, matchedHost, data.authUser, password);
+        }
+
+        if (res.status === 403 && data?.code === 'ACCOUNT_NOT_FOUND') {
+          const cleanMissing = normalizeEmail(rawId);
+          setEmployees((prev) => {
+            const next = prev.filter(
+              (e) =>
+                normalizeEmail(e.email || '') !== cleanMissing &&
+                (e.employeeId || '').toLowerCase() !== cleanMissing
+            );
+            saveToStorage(STORAGE_KEYS.EMPLOYEES, next);
+            return next;
+          });
+          try {
+            sessionStorage.setItem('ojt_account_removed_redirect', '1');
+          } catch {}
+          recordLoginError(data?.error || 'Account does not exist or was removed. Redirecting to Sign Up...');
+          return null;
         }
 
         if (res.status === 401 || res.status === 403 || res.status === 400) {

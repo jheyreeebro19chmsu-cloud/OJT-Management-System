@@ -100,6 +100,52 @@ export function EmployeeLayout() {
     }
   }, [currentUser, navigate]);
 
+  // Immediately verify on entry to /app that this Trainee account still exists in the database;
+  // if an Instructor deleted the account, wipe local session & send directly to /register!
+  useEffect(() => {
+    if (!currentUser || currentUser.role !== 'employee') return;
+    if (typeof window !== 'undefined' && (window as any).Cypress) return;
+    const email = (currentUser.email || '').trim().toLowerCase();
+    const uid = (currentUser.id || '').trim();
+    if (!email && !uid) return;
+
+    let cancelled = false;
+    const verifyAccountExists = async () => {
+      try {
+        const res = await fetch(
+          `/api/auth-login?action=lookup-oauth-user&email=${encodeURIComponent(email)}&id=${encodeURIComponent(uid)}&_t=${Date.now()}`,
+          { headers: { Accept: 'application/json' }, cache: 'no-store' }
+        );
+        if (!res.ok || cancelled) return;
+        const data = await res.json().catch(() => null);
+        if (cancelled) return;
+        if (data?.success === true && !data.employee && !data.hostSupervisor) {
+          try {
+            const rawEmps = JSON.parse(localStorage.getItem('ojt_employees') || '[]');
+            if (Array.isArray(rawEmps)) {
+              const cleaned = rawEmps.filter(
+                (e: any) =>
+                  e?.id !== uid &&
+                  e?.employeeId !== currentUser.employeeId &&
+                  (!email || String(e?.email || '').trim().toLowerCase() !== email)
+              );
+              localStorage.setItem('ojt_employees', JSON.stringify(cleaned));
+            }
+          } catch {}
+          logout();
+          navigate('/register?role=trainee', { replace: true });
+        }
+      } catch {
+        // Network/dev offline — skip check
+      }
+    };
+
+    void verifyAccountExists();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id, currentUser?.email, currentUser?.role, logout, navigate]);
+
   if (!currentUser) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4">

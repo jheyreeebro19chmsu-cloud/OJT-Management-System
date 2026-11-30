@@ -1076,15 +1076,20 @@ export function Register() {
     try {
       const cleanEmail = email.trim().toLowerCase();
 
-      // 1. Direct Supabase query (instant, no CORS, authentic)
+      // 1. Direct Supabase query (instant, no CORS, authentic — authoritative over stale localStorage!)
       if (isSupabaseConfigured()) {
-        const [{ data: empMatches }, { data: hostMatches }] = await Promise.all([
+        const [{ data: empMatches, error: empErr }, { data: hostMatches, error: hostErr }] = await Promise.all([
           supabase.from('employees').select('id').ilike('email', cleanEmail).limit(1),
           supabase.from('host_supervisors').select('id').ilike('email', cleanEmail).limit(1),
         ]);
         if ((empMatches && empMatches.length > 0) || (hostMatches && hostMatches.length > 0)) {
           setEmailTaken(true);
           setEmailMsg('Email already in use');
+          return;
+        }
+        if (!empErr && !hostErr) {
+          setEmailTaken(false);
+          setEmailMsg('');
           return;
         }
       }
@@ -1129,13 +1134,17 @@ export function Register() {
     setEmployeeIdTaken(null);
     try {
       if (isSupabaseConfigured()) {
-        const { data } = await supabase
+        const { data, error } = await supabase
           .from('employees')
           .select('id')
           .ilike('employee_id', cleanId)
           .limit(1);
         if (data && data.length > 0) {
           setEmployeeIdTaken(true);
+          return;
+        }
+        if (!error) {
+          setEmployeeIdTaken(false);
           return;
         }
       }

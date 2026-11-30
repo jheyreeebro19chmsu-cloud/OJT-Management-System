@@ -425,10 +425,10 @@ export default async function handler(req, res) {
       (lowerIdentifier.includes('@') ? lowerIdentifier : '');
 
     if (!targetEmail) {
-      return res.status(401).json({
+      return res.status(403).json({
         success: false,
-        code: 'INVALID_CREDENTIALS',
-        error: 'Wrong credentials. Invalid email or password. Please try again.',
+        code: 'ACCOUNT_NOT_FOUND',
+        error: 'Account does not exist or was removed from the system. Please start a new registration.',
       });
     }
 
@@ -443,6 +443,14 @@ export default async function handler(req, res) {
     });
 
     if (authError || !authData?.user) {
+      // If neither employees nor host_supervisors has this account, inform client to redirect to Sign Up / Registration
+      if (!matchedEmp && !matchedHost) {
+        return res.status(403).json({
+          success: false,
+          code: 'ACCOUNT_NOT_FOUND',
+          error: 'Account does not exist or was removed from the system. Please start a new registration.',
+        });
+      }
       return res.status(401).json({
         success: false,
         code: 'INVALID_CREDENTIALS',
