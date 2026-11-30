@@ -1434,15 +1434,22 @@ export function AdminEmployees() {
         applicationStatus: 'approved',
       };
 
-      const success = await batchUpdateEmployees(deploySelectedStudentIds, updatedFields);
-      if (success) {
-        toast.success(`Successfully assigned & deployed ${deploySelectedStudentIds.length} trainees to ${matchedHte.companyName}!`);
-        setBatchDeployOpen(false);
-        setDeploySelectedStudentIds([]);
-        setDeployTargetHteId('');
-      } else {
-        toast.error('Failed to update trainees in database.');
-      }
+      const targetStudentIds = [...deploySelectedStudentIds];
+      const countDeployed = targetStudentIds.length;
+      const targetCompanyName = matchedHte.companyName;
+
+      // Close modal & show confirmation immediately (batchUpdateEmployees updates state + 30s optimistic shield synchronously!)
+      setBatchDeployOpen(false);
+      setDeploySelectedStudentIds([]);
+      setDeployTargetHteId('');
+      setIsDeploying(false);
+      toast.success(`Successfully assigned & deployed ${countDeployed} trainee${countDeployed > 1 ? 's' : ''} to ${targetCompanyName}!`);
+
+      void batchUpdateEmployees(targetStudentIds, updatedFields).then((success) => {
+        if (!success) {
+          toast.error('Warning: Database sync delayed — retrying on next connection.');
+        }
+      });
     } catch (err: any) {
       console.error('Batch deployment error:', err);
       toast.error('Deployment failed: ' + (err?.message || 'Error'));
@@ -2307,17 +2314,18 @@ export function AdminEmployees() {
                                       }
                                     });
 
-                                    await updateEmployee(emp.id, {
+                                    toast.success(willPass ? 'All uploaded documents marked as PASSED' : 'Documents marked as PENDING');
+                                    void updateEmployee(emp.id, {
                                       submittedDocuments: updatedDocs,
                                       documentsPassed: willPass,
                                       documentsStatus: willPass ? 'passed' : 'pending',
-                                    });
+                                      _skipRemoteSync: true,
+                                    } as any);
                                     saveDocumentPassStatus(emp.id, {
                                       allPassed: willPass,
                                       documentsStatus: willPass ? 'passed' : 'pending',
                                       submittedDocuments: updatedDocs,
                                     }).catch(console.warn);
-                                    toast.success(willPass ? 'All uploaded documents marked as PASSED' : 'Documents marked as PENDING');
                                   }}
                                   className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-gray-700 hover:bg-emerald-50 hover:text-emerald-700 transition-colors cursor-pointer"
                                 >
@@ -5218,19 +5226,6 @@ export function AdminEmployees() {
                                             const allPassed = docKeys.every((k) => updatedDocs[k]?.status === 'passed');
                                             const anyPassed = docKeys.some((k) => updatedDocs[k]?.status === 'passed');
                                             const finalDocStatus = allPassed ? 'passed' : anyPassed ? 'partial' : 'pending';
-                                            await updateEmployee(selectedEmp.id, {
-                                              submittedDocuments: updatedDocs,
-                                              documentsPassed: allPassed,
-                                              documentsStatus: finalDocStatus,
-                                            });
-                                            saveDocumentPassStatus(selectedEmp.id, {
-                                              docKey: docItem.key,
-                                              status: newDocStatus,
-                                              allPassed,
-                                              documentsStatus: finalDocStatus,
-                                              submittedDocuments: updatedDocs,
-                                              documentItem: updatedDocs[docItem.key],
-                                            }).catch(console.warn);
                                             setSelectedEmp({
                                               ...selectedEmp,
                                               submittedDocuments: updatedDocs,
@@ -5242,6 +5237,20 @@ export function AdminEmployees() {
                                                 ? `${docItem.title} marked as PASSED`
                                                 : `${docItem.title} marked as PENDING`
                                             );
+                                            void updateEmployee(selectedEmp.id, {
+                                              submittedDocuments: updatedDocs,
+                                              documentsPassed: allPassed,
+                                              documentsStatus: finalDocStatus,
+                                              _skipRemoteSync: true,
+                                            } as any);
+                                            saveDocumentPassStatus(selectedEmp.id, {
+                                              docKey: docItem.key,
+                                              status: newDocStatus,
+                                              allPassed,
+                                              documentsStatus: finalDocStatus,
+                                              submittedDocuments: updatedDocs,
+                                              documentItem: updatedDocs[docItem.key],
+                                            }).catch(console.warn);
                                           }}
                                           className={`py-1.5 px-3.5 rounded-xl text-xs font-bold border transition-all cursor-pointer shadow-2xs ${
                                             isPassed
@@ -5434,11 +5443,18 @@ export function AdminEmployees() {
                                                 const anyPassed = docKeys.some((k) => updatedDocs[k]?.status === 'passed');
                                                 const finalDocStatus = allPassed ? 'passed' : anyPassed ? 'partial' : 'pending';
 
-                                                await updateEmployee(selectedEmp.id, {
+                                                setSelectedEmp({
+                                                  ...selectedEmp,
                                                   submittedDocuments: updatedDocs,
                                                   documentsPassed: allPassed,
                                                   documentsStatus: finalDocStatus,
                                                 });
+                                                void updateEmployee(selectedEmp.id, {
+                                                  submittedDocuments: updatedDocs,
+                                                  documentsPassed: allPassed,
+                                                  documentsStatus: finalDocStatus,
+                                                  _skipRemoteSync: true,
+                                                } as any);
                                                 saveDocumentPassStatus(selectedEmp.id, {
                                                   docKey: cReq.id,
                                                   status: newDocStatus,
@@ -5452,12 +5468,6 @@ export function AdminEmployees() {
                                                   fileUrl: res.fileUrl || '',
                                                   status: newDocStatus === 'passed' ? 'approved' : 'submitted',
                                                   verificationStatus: newDocStatus === 'passed' ? 'passed' : 'pending',
-                                                });
-                                                setSelectedEmp({
-                                                  ...selectedEmp,
-                                                  submittedDocuments: updatedDocs,
-                                                  documentsPassed: allPassed,
-                                                  documentsStatus: finalDocStatus,
                                                 });
                                                 toast.success(
                                                   newDocStatus === 'passed'
@@ -5521,16 +5531,6 @@ export function AdminEmployees() {
                                           };
                                         });
 
-                                        await updateEmployee(selectedEmp.id, {
-                                          submittedDocuments: updatedDocs,
-                                          documentsPassed: willPass,
-                                          documentsStatus: willPass ? 'passed' : 'pending',
-                                        });
-                                        saveDocumentPassStatus(selectedEmp.id, {
-                                          allPassed: willPass,
-                                          documentsStatus: willPass ? 'passed' : 'pending',
-                                          submittedDocuments: updatedDocs,
-                                        }).catch(console.warn);
                                         setSelectedEmp({
                                           ...selectedEmp,
                                           submittedDocuments: updatedDocs,
@@ -5542,6 +5542,17 @@ export function AdminEmployees() {
                                             ? `All ${REQUIRED_TRAINEE_DOCUMENTS.length} required documents marked as PASSED!`
                                             : 'Documents marked as PENDING verification.'
                                         );
+                                        void updateEmployee(selectedEmp.id, {
+                                          submittedDocuments: updatedDocs,
+                                          documentsPassed: willPass,
+                                          documentsStatus: willPass ? 'passed' : 'pending',
+                                          _skipRemoteSync: true,
+                                        } as any);
+                                        saveDocumentPassStatus(selectedEmp.id, {
+                                          allPassed: willPass,
+                                          documentsStatus: willPass ? 'passed' : 'pending',
+                                          submittedDocuments: updatedDocs,
+                                        }).catch(console.warn);
                                       }}
                                       className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shadow-sm ${
                                         isCertified
@@ -6163,16 +6174,6 @@ export function AdminEmployees() {
                                     ? 'partial'
                                     : 'pending';
 
-                                  await updateEmployee(selectedEmp.id, {
-                                    submittedDocuments: updatedDocs,
-                                    documentsPassed: allCompleteAndPassed,
-                                    documentsStatus: finalDocStatus,
-                                  });
-                                  saveDocumentPassStatus(selectedEmp.id, {
-                                    allPassed: allCompleteAndPassed,
-                                    documentsStatus: finalDocStatus,
-                                    submittedDocuments: updatedDocs,
-                                  }).catch(console.warn);
                                   setSelectedEmp({
                                     ...selectedEmp,
                                     submittedDocuments: updatedDocs,
@@ -6190,6 +6191,17 @@ export function AdminEmployees() {
                                         : `Documents marked as PENDING for ${selectedEmp.name}`
                                     );
                                   }
+                                  void updateEmployee(selectedEmp.id, {
+                                    submittedDocuments: updatedDocs,
+                                    documentsPassed: allCompleteAndPassed,
+                                    documentsStatus: finalDocStatus,
+                                    _skipRemoteSync: true,
+                                  } as any);
+                                  saveDocumentPassStatus(selectedEmp.id, {
+                                    allPassed: allCompleteAndPassed,
+                                    documentsStatus: finalDocStatus,
+                                    submittedDocuments: updatedDocs,
+                                  }).catch(console.warn);
                                 }}
                                 className={`px-4 py-2 rounded-xl text-xs font-bold transition-all shadow-sm shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                                   isFullyPassed
@@ -6510,19 +6522,6 @@ export function AdminEmployees() {
                                   const anyPassed = docKeys.some((k) => getTraineeDocItem(updatedDocs, k)?.status === 'passed');
                                   const finalDocStatus = allPassed ? 'passed' : anyPassed ? 'partial' : 'pending';
 
-                                  await updateEmployee(selectedEmp.id, {
-                                    submittedDocuments: updatedDocs,
-                                    documentsPassed: allPassed,
-                                    documentsStatus: finalDocStatus,
-                                  });
-                                  saveDocumentPassStatus(selectedEmp.id, {
-                                    docKey: docItem.key,
-                                    status: newDocStatus,
-                                    allPassed,
-                                    documentsStatus: finalDocStatus,
-                                    submittedDocuments: updatedDocs,
-                                    documentItem: updatedDocs[docItem.key],
-                                  }).catch(console.warn);
                                   setSelectedEmp({
                                     ...selectedEmp,
                                     submittedDocuments: updatedDocs,
@@ -6534,6 +6533,20 @@ export function AdminEmployees() {
                                       ? `${docItem.title} marked as PASSED`
                                       : `${docItem.title} marked as PENDING`
                                   );
+                                  void updateEmployee(selectedEmp.id, {
+                                    submittedDocuments: updatedDocs,
+                                    documentsPassed: allPassed,
+                                    documentsStatus: finalDocStatus,
+                                    _skipRemoteSync: true,
+                                  } as any);
+                                  saveDocumentPassStatus(selectedEmp.id, {
+                                    docKey: docItem.key,
+                                    status: newDocStatus,
+                                    allPassed,
+                                    documentsStatus: finalDocStatus,
+                                    submittedDocuments: updatedDocs,
+                                    documentItem: updatedDocs[docItem.key],
+                                  }).catch(console.warn);
                                 }}
                                 className={`py-1.5 px-3.5 rounded-xl text-xs font-bold border transition-all shadow-2xs ${
                                   !hasFile
@@ -6777,9 +6790,19 @@ export function AdminEmployees() {
                                         },
                                       };
 
-                                      await updateEmployee(selectedEmp.id, {
+                                      setSelectedEmp({
+                                        ...selectedEmp,
                                         submittedDocuments: updatedDocs as any,
                                       });
+                                      toast.success(
+                                        newDocStatus === 'passed'
+                                          ? `${cReq.title} marked as PASSED`
+                                          : `${cReq.title} marked as PENDING`
+                                      );
+                                      void updateEmployee(selectedEmp.id, {
+                                        submittedDocuments: updatedDocs as any,
+                                        _skipRemoteSync: true,
+                                      } as any);
                                       saveDocumentPassStatus(selectedEmp.id, {
                                         docKey: cReq.id,
                                         status: newDocStatus,
@@ -6792,15 +6815,6 @@ export function AdminEmployees() {
                                         status: newDocStatus === 'passed' ? 'approved' : 'submitted',
                                         verificationStatus: newDocStatus === 'passed' ? 'passed' : 'pending',
                                       });
-                                      setSelectedEmp({
-                                        ...selectedEmp,
-                                        submittedDocuments: updatedDocs as any,
-                                      });
-                                      toast.success(
-                                        newDocStatus === 'passed'
-                                          ? `${cReq.title} marked as PASSED`
-                                          : `${cReq.title} marked as PENDING`
-                                      );
                                     }}
                                     className={`py-1.5 px-3.5 rounded-xl text-xs font-bold border transition-all cursor-pointer shadow-2xs ${
                                       isPassed

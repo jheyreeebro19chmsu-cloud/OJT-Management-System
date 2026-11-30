@@ -960,11 +960,12 @@ export function Documents() {
         if (persistRemote) {
           const canonicalEmpId = employee?.id || targetEmpId;
           if (employee) {
-            updateEmployee(employee.id, {
+            void updateEmployee(employee.id, {
               submittedDocuments: updatedDocs,
               documentsPassed: allDocsPassed,
               documentsStatus: finalDocStatus,
-            });
+              _skipRemoteSync: true,
+            } as any);
           }
 
           if (canonicalEmpId) {
@@ -1210,19 +1211,22 @@ export function Documents() {
 
     const targetEmpId = employee?.id || employee?.employeeId || currentUser?.employeeId || currentUser?.id || '';
     const removalStatus = allStandardPassed ? 'passed' : remainingCount > 0 ? 'partial' : 'pending';
+    const finalPassedAfterRemove = isStandardDoc ? false : allStandardPassed;
+    const finalStatusAfterRemove = isStandardDoc ? (remainingCount > 0 ? 'partial' : 'pending') : removalStatus;
     if (employee) {
-      updateEmployee(employee.id, {
+      void updateEmployee(employee.id, {
         submittedDocuments: updatedDocs,
-        documentsPassed: isStandardDoc ? false : allStandardPassed,
-        documentsStatus: isStandardDoc ? (remainingCount > 0 ? 'partial' : 'pending') : removalStatus,
-      });
+        documentsPassed: finalPassedAfterRemove,
+        documentsStatus: finalStatusAfterRemove,
+        _skipRemoteSync: true,
+      } as any);
     }
     if (targetEmpId) {
       saveDocumentPassStatus(targetEmpId, {
         removeDocKey: docKey,
         replaceSubmittedDocuments: true,
-        allPassed: false,
-        documentsStatus: removalStatus,
+        allPassed: finalPassedAfterRemove,
+        documentsStatus: finalStatusAfterRemove,
         submittedDocuments: updatedDocs,
       }).catch(console.warn);
 
@@ -1237,8 +1241,8 @@ export function Documents() {
               docTitle: meta?.title || docKey,
               replaceSubmittedDocuments: true,
               submittedDocuments: updatedDocs,
-              documentsPassed: false,
-              documentsStatus: removalStatus,
+              documentsPassed: finalPassedAfterRemove,
+              documentsStatus: finalStatusAfterRemove,
             },
           })
         );
@@ -1517,11 +1521,12 @@ export function Documents() {
       if (persistRemote) {
         const canonicalEmpId = employee?.id || targetEmpId;
         if (employee) {
-          updateEmployee(employee.id, {
+          void updateEmployee(employee.id, {
             submittedDocuments: updatedDocs,
             documentsPassed: allDocsPassed,
             documentsStatus: finalDocStatus,
-          });
+            _skipRemoteSync: true,
+          } as any);
         }
         if (canonicalEmpId) {
           saveDocumentPassStatus(canonicalEmpId, {

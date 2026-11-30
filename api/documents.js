@@ -329,10 +329,11 @@ export default async function handler(req, res) {
 
       // Action: Consolidated single-request bootstrap of all zero-DB JSON stores
       if (action === 'get-bootstrap-stores') {
-        res.setHeader('Cache-Control', 'public, s-maxage=15, stale-while-revalidate=45');
+        const forceFresh = query.fresh === '1' || query.fresh === 'true';
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
         const [traineeDocuments, requirements, monitoringReports, evaluations, announcements, dttr, academicSettings] = await Promise.all([
-          readSettingsJsonFast('trainee_documents_store.json', {}),
-          readSettingsJsonFast('requirements_store.json', []),
+          readSettingsJsonFast('trainee_documents_store.json', {}, forceFresh),
+          readSettingsJsonFast('requirements_store.json', [], forceFresh),
           readSettingsJsonFast('monitoring_reports_store.json', []),
           readSettingsJsonFast('evaluations_store.json', []),
           readSettingsJsonFast('announcements_store.json', []),
@@ -1287,69 +1288,62 @@ export default async function handler(req, res) {
         documentsUpdatedAt: new Date().toISOString(),
       };
 
-      // Always mirror to zero-DB trainee_documents_store.json so Instructor immediately sees uploaded/edited/deleted files
-      await mirrorTraineeDocsToStore(emp, sanitizedDocs, allPassed, finalStatus);
-
-      // 4. Update employee registration_location in database
-      const { error: updateErr } = await supabase
-        .from('employees')
-        .update({ registration_location: updatedRegLoc })
-        .eq('id', emp.id);
+      // Always mirror to zero-DB trainee_documents_store.json AND update employee registration_location in parallel
+      const [, { error: updateErr }] = await Promise.all([
+        mirrorTraineeDocsToStore(emp, sanitizedDocs, allPassed, finalStatus),
+        supabase
+          .from('employees')
+          .update({ registration_location: updatedRegLoc })
+          .eq('id', emp.id),
+      ]);
 
       if (updateErr) {
         console.warn('Notice updating employee registration_location (mirrored to store):', updateErr.message);
       }
 
-      // 5. Purge deleted or replaced Storage blobs + orphaned `documents` SQL rows so removed files never reappear
+      // 5. Purge deleted or replaced Storage blobs + sync `documents` SQL rows in background when files actually changed
       if (body.removeDocKey) {
-        await cleanupDocKeyArtifacts(emp, body.removeDocKey, []);
-        if (prevRemovedName && emp.id) {
-          try {
-            await supabase.from('documents').delete().eq('employee_id', emp.id).eq('file_name', prevRemovedName);
-          } catch {}
-        }
-      } else if (docKey && sanitizedDocs[docKey]) {
+        Promise.resolve()
+          .then(async () => {
+            await cleanupDocKeyArtifacts(emp, body.removeDocKey, []);
+            if (prevRemovedName && emp.id) {
+              await supabase.from('documents').delete().eq('employee_id', emp.id).eq('file_name', prevRemovedName);
+            }
+          })
+          .catch(() => {});
+      } else if (docKey && sanitizedDocs[docKey] && body.isEdit) {
         const activeDoc = sanitizedDocs[docKey];
         const keptUrls = [
           activeDoc.fileUrl,
           activeDoc.dataUrl,
           ...(Array.isArray(activeDoc.files) ? activeDoc.files.flatMap((f) => [f?.fileUrl, f?.dataUrl]) : []),
         ].filter((u) => typeof u === 'string' && u.startsWith('http'));
-        if (body.isEdit || body.replaceSubmittedDocuments) {
-          await cleanupDocKeyArtifacts(emp, docKey, keptUrls);
-        }
+        cleanupDocKeyArtifacts(emp, docKey, keptUrls).catch(() => {});
       }
 
-      const syncItems = [];
-      if (!body.removeDocKey && docKey && documentItem) {
-        syncItems.push({ key: docKey, item: documentItem });
-      } else if (!body.removeDocKey && body.submittedDocuments) {
-        for (const [k, v] of Object.entries(body.submittedDocuments)) {
-          if (v && typeof v === 'object') syncItems.push({ key: k, item: v });
+      // Only write to `documents` SQL table when an actual document file was uploaded/edited (skip on status-only Instructor approvals)
+      if (!body.removeDocKey && docKey && documentItem && emp.id) {
+        const rawPath = documentItem.fileUrl || documentItem.dataUrl || '';
+        const filePath =
+          typeof rawPath === 'string' && (rawPath.startsWith('http://') || rawPath.startsWith('https://'))
+            ? rawPath
+            : '';
+        const fileName = documentItem.name || `${docKey}.pdf`;
+        if (filePath) {
+          Promise.resolve()
+            .then(async () => {
+              await supabase.from('documents').delete().eq('employee_id', emp.id).eq('file_name', fileName);
+              await supabase.from('documents').insert({
+                employee_id: emp.id,
+                file_name: fileName,
+                file_path: filePath,
+                file_type: documentItem.fileType || 'application/pdf',
+                file_size: documentItem.size || 0,
+                created_at: documentItem.uploadedAt || new Date().toISOString(),
+              });
+            })
+            .catch(() => {});
         }
-      }
-
-      if (syncItems.length > 0 && emp.id) {
-        await Promise.allSettled(
-          syncItems.map(async ({ key, item }) => {
-            const rawPath = item.fileUrl || item.dataUrl || '';
-            const filePath =
-              typeof rawPath === 'string' && (rawPath.startsWith('http://') || rawPath.startsWith('https://'))
-                ? rawPath
-                : '';
-            const fileName = item.name || `${key}.pdf`;
-            if (!filePath) return;
-            await supabase.from('documents').delete().eq('employee_id', emp.id).eq('file_name', fileName);
-            await supabase.from('documents').insert({
-              employee_id: emp.id,
-              file_name: fileName,
-              file_path: filePath,
-              file_type: item.fileType || 'application/pdf',
-              file_size: item.size || 0,
-              created_at: item.uploadedAt || new Date().toISOString(),
-            });
-          })
-        );
       }
 
       return sendJson(res, 200, {

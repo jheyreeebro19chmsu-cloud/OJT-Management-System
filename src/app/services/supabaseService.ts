@@ -1035,8 +1035,15 @@ export async function updateEmployee(id: string, updates: Partial<Employee>): Pr
   if (updates.academicYear !== undefined) supabaseUpdates.academic_year = updates.academicYear;
   if (updates.applicationStatus !== undefined) supabaseUpdates.application_status = updates.applicationStatus;
   if (updates.approvalStatus !== undefined) supabaseUpdates.application_status = updates.approvalStatus;
-  if (updates.instructorId !== undefined) supabaseUpdates.instructor_id = updates.instructorId;
-  if (updates.hteId !== undefined) supabaseUpdates.hte_id = updates.hteId;
+  const isUuid = (val?: string) => Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
+  if (updates.instructorId !== undefined) {
+    if (!updates.instructorId) supabaseUpdates.instructor_id = null;
+    else if (isUuid(updates.instructorId)) supabaseUpdates.instructor_id = updates.instructorId;
+  }
+  if (updates.hteId !== undefined) {
+    if (!updates.hteId) supabaseUpdates.hte_id = null;
+    else if (isUuid(updates.hteId)) supabaseUpdates.hte_id = updates.hteId;
+  }
   if (updates.linkedAt !== undefined) supabaseUpdates.linked_at = updates.linkedAt;
   if ('registrationLocation' in updates) {
     supabaseUpdates.registration_lat = updates.registrationLocation?.lat ?? null;
@@ -1045,7 +1052,6 @@ export async function updateEmployee(id: string, updates: Partial<Employee>): Pr
   if ('registrationAddress' in updates) {
     supabaseUpdates.registration_address = updates.registrationAddress ?? null;
   }
-  const isUuid = (val?: string) => Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
 
   const hasRegLocUpdates =
     'registrationLocation' in updates ||
@@ -1503,23 +1509,27 @@ export async function batchUpdateEmployees(
   if (updates.academicYear !== undefined) supabaseUpdates.academic_year = updates.academicYear;
   if (updates.applicationStatus !== undefined) supabaseUpdates.application_status = updates.applicationStatus;
   if (updates.approvalStatus !== undefined) supabaseUpdates.application_status = updates.approvalStatus;
-  if (updates.instructorId !== undefined) supabaseUpdates.instructor_id = updates.instructorId;
-  if (updates.hteId !== undefined) supabaseUpdates.hte_id = updates.hteId;
+  if (updates.instructorId !== undefined) {
+    if (!updates.instructorId) supabaseUpdates.instructor_id = null;
+    else if (isUuid(updates.instructorId)) supabaseUpdates.instructor_id = updates.instructorId;
+  }
+  if (updates.hteId !== undefined) {
+    if (!updates.hteId) supabaseUpdates.hte_id = null;
+    else if (isUuid(updates.hteId)) supabaseUpdates.hte_id = updates.hteId;
+  }
   if (updates.linkedAt !== undefined) supabaseUpdates.linked_at = updates.linkedAt;
 
   if (updates.registrationLocation) {
     supabaseUpdates.registration_lat = updates.registrationLocation.lat ?? null;
     supabaseUpdates.registration_lng = updates.registrationLocation.lng ?? null;
-    supabaseUpdates.registration_location = {
-      lat: updates.registrationLocation.lat ?? null,
-      lng: updates.registrationLocation.lng ?? null,
-      radius: Math.max(20, Number(updates.registrationLocation.radius || updates.registrationRadius || 40)),
-      address: updates.registrationAddress || updates.registrationLocation.address,
-    };
   }
   if (updates.registrationAddress !== undefined) {
     supabaseUpdates.registration_address = updates.registrationAddress;
   }
+
+  // Invalidate bootstrap cache immediately and broadcast optimistic update to all tabs/sessions
+  _coreBootstrapCache = { data: null, expiresAt: 0 };
+  broadcastLiveEvent('employee_updated', { ids, updates });
 
   // 1. Primary path: Service role endpoint /api/employees
   try {
@@ -1535,7 +1545,11 @@ export async function batchUpdateEmployees(
       }),
     });
     if (res.ok) {
-      return true;
+      const resJson = await res.json().catch(() => null);
+      if (!resJson || resJson.success !== false) {
+        _coreBootstrapCache = { data: null, expiresAt: 0 };
+        return true;
+      }
     }
   } catch (apiErr) {
     console.warn('API endpoint /api/employees batch error, falling back to direct Supabase:', apiErr);

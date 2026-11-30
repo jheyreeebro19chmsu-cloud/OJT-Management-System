@@ -1223,6 +1223,36 @@ function mergeHostSupervisors(
   return Array.from(map.values());
 }
 
+const recentEmployeeMutations = new Map<string, { data: Partial<Employee>; expiresAt: number }>();
+
+function recordOptimisticEmployeeMutation(keys: (string | undefined)[], data: Partial<Employee>, ttlMs = 25000) {
+  const cleanData: Partial<Employee> = { ...data };
+  delete (cleanData as any)._skipRemoteSync;
+  const expiresAt = Date.now() + ttlMs;
+  for (const k of keys) {
+    if (!k) continue;
+    const prev = recentEmployeeMutations.get(k);
+    recentEmployeeMutations.set(k, {
+      data: prev && prev.expiresAt > Date.now() ? { ...prev.data, ...cleanData } : cleanData,
+      expiresAt,
+    });
+  }
+}
+
+function getActiveOptimisticMutation(emp: Partial<Employee> | undefined): Partial<Employee> | null {
+  if (!emp) return null;
+  const now = Date.now();
+  const candidates = [emp.id, emp.employeeId, emp.email?.toLowerCase()].filter(Boolean) as string[];
+  for (const k of candidates) {
+    const entry = recentEmployeeMutations.get(k);
+    if (entry) {
+      if (entry.expiresAt > now) return entry.data;
+      recentEmployeeMutations.delete(k);
+    }
+  }
+  return null;
+}
+
 function mergeEmployees(
   remoteEmployees: Employee[],
   localEmployees: Employee[]
@@ -1239,15 +1269,20 @@ function mergeEmployees(
 
   return remoteEmployees.map((remote) => {
     const local = localMap.get(remote.id) || (remote.employeeId ? localMap.get(remote.employeeId) : undefined) || (remote.email ? localMap.get(remote.email.toLowerCase()) : undefined);
-    if (!local) return remote;
+    const pendingMut = getActiveOptimisticMutation(remote) || getActiveOptimisticMutation(local);
+    if (!local) {
+      return pendingMut ? ({ ...remote, ...pendingMut } as Employee) : remote;
+    }
 
     const hasRemoteHte = remote.companyName && !isInvalidHteCompany(remote.companyName);
     const hasLocalHte = local.companyName && !isInvalidHteCompany(local.companyName);
 
     // Remote submittedDocuments (hydrated from cloud trainee_documents_store / DB) is authoritative
-    // so documents deleted or edited by a trainee are never resurrected from stale localStorage!
+    // unless an optimistic mutation is still in-flight for this employee.
     let mergedDocs: TraineeDocuments = {};
-    if (remote.submittedDocuments !== undefined) {
+    if (pendingMut?.submittedDocuments !== undefined) {
+      mergedDocs = { ...(pendingMut.submittedDocuments || {}) };
+    } else if (remote.submittedDocuments !== undefined) {
       Object.entries(remote.submittedDocuments || {}).forEach(([docKey, remoteDocItem]) => {
         if (!remoteDocItem) return;
         const localDocItem = local.submittedDocuments?.[docKey];
@@ -1268,11 +1303,15 @@ function mergeEmployees(
       mergedDocs = { ...local.submittedDocuments };
     }
 
-    // If local has valid HTE assignment but remote does not yet, preserve the assigned HTE
+    // If local has valid HTE assignment (e.g. just deployed!) but remote does not yet, preserve both HTE AND approval/active status!
+    let baseMerged: Employee;
     if (hasLocalHte && !hasRemoteHte) {
-      return {
+      baseMerged = {
         ...local,
         ...remote,
+        active: local.active === true ? true : (remote.active ?? local.active),
+        approvalStatus: local.approvalStatus === 'approved' ? 'approved' : (remote.approvalStatus || local.approvalStatus),
+        applicationStatus: local.applicationStatus === 'approved' ? 'approved' : (remote.applicationStatus || local.applicationStatus),
         submittedDocuments: Object.keys(mergedDocs).length > 0 ? mergedDocs : undefined,
         documentsPassed: remote.documentsPassed !== undefined ? remote.documentsPassed : local.documentsPassed,
         documentsStatus: remote.documentsStatus || local.documentsStatus,
@@ -1284,22 +1323,24 @@ function mergeEmployees(
         registrationAddress: local.registrationAddress || remote.registrationAddress,
         registrationRadius: local.registrationRadius || remote.registrationRadius,
       };
+    } else {
+      baseMerged = {
+        ...local,
+        ...remote,
+        submittedDocuments: Object.keys(mergedDocs).length > 0 ? mergedDocs : undefined,
+        documentsPassed: remote.documentsPassed !== undefined ? remote.documentsPassed : local.documentsPassed,
+        documentsStatus: remote.documentsStatus || local.documentsStatus,
+        hteId: remote.hteId || local.hteId,
+        companyName: remote.companyName || local.companyName,
+        supervisorName: remote.supervisorName || local.supervisorName,
+        companyAddress: remote.companyAddress || local.companyAddress,
+        registrationLocation: remote.registrationLocation || local.registrationLocation,
+        registrationAddress: remote.registrationAddress || local.registrationAddress,
+        registrationRadius: remote.registrationRadius || local.registrationRadius,
+      };
     }
 
-    return {
-      ...local,
-      ...remote,
-      submittedDocuments: Object.keys(mergedDocs).length > 0 ? mergedDocs : undefined,
-      documentsPassed: remote.documentsPassed !== undefined ? remote.documentsPassed : local.documentsPassed,
-      documentsStatus: remote.documentsStatus || local.documentsStatus,
-      hteId: remote.hteId || local.hteId,
-      companyName: remote.companyName || local.companyName,
-      supervisorName: remote.supervisorName || local.supervisorName,
-      companyAddress: remote.companyAddress || local.companyAddress,
-      registrationLocation: remote.registrationLocation || local.registrationLocation,
-      registrationAddress: remote.registrationAddress || local.registrationAddress,
-      registrationRadius: remote.registrationRadius || local.registrationRadius,
-    };
+    return pendingMut ? ({ ...baseMerged, ...pendingMut } as Employee) : baseMerged;
   });
 }
 
@@ -2175,14 +2216,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
         try {
           window.dispatchEvent(new CustomEvent('ojt_monitoring_reports_updated'));
         } catch {}
-      } else if (type === 'employee_updated' && payload.id) {
+      } else if (type === 'employee_updated' && (payload.id || Array.isArray(payload.ids))) {
+        const targetIdSet = new Set<string>(
+          [payload.id, ...(Array.isArray(payload.ids) ? payload.ids : [])].filter(Boolean)
+        );
+        const incUpdates = payload.updates || {};
+        recordOptimisticEmployeeMutation(Array.from(targetIdSet), incUpdates, 25000);
         setEmployees((prev) => {
           const next = prev.map((emp) =>
-            emp.id === payload.id || emp.employeeId === payload.id ? { ...emp, ...(payload.updates || {}) } : emp
+            targetIdSet.has(emp.id) || (emp.employeeId && targetIdSet.has(emp.employeeId))
+              ? { ...emp, ...incUpdates }
+              : emp
           );
           saveToStorage(STORAGE_KEYS.EMPLOYEES, next);
           return next;
         });
+        const curU = currentUserRef.current;
+        if (curU && (targetIdSet.has(curU.id) || (curU.employeeId && targetIdSet.has(curU.employeeId)))) {
+          setCurrentUser((prev) => {
+            if (!prev) return prev;
+            const nextU: any = { ...prev, ...incUpdates };
+            saveToStorage(STORAGE_KEYS.CURRENT_USER, nextU);
+            return nextU;
+          });
+        }
       } else if (type === 'attendance_updated' && payload.record) {
         setTimeRecords((prev) => {
           const merged = mergeTimeRecords([payload.record], prev);
@@ -4321,6 +4378,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             }
             next.submittedDocuments = syncedDocs;
           }
+          delete next._skipRemoteSync;
           updatedEmployee = next as Employee;
           return next as Employee;
         }
@@ -4329,6 +4387,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       saveToStorage(STORAGE_KEYS.EMPLOYEES, updatedEmployees);
       return updatedEmployees;
     });
+
+    const skipRemoteSync = Boolean((data as any)._skipRemoteSync);
+    recordOptimisticEmployeeMutation(
+      [id, updatedEmployee?.id, updatedEmployee?.employeeId, updatedEmployee?.email?.toLowerCase()],
+      data,
+      25000
+    );
 
     if (
       updatedEmployee &&
@@ -4387,7 +4452,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
 
     let dbSuccess = true;
-    if (useSupabase) {
+    if (useSupabase && !skipRemoteSync) {
       try {
         dbSuccess = await supabaseService.updateEmployee(id, {
           ...data,
@@ -4578,6 +4643,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       saveToStorage(STORAGE_KEYS.EMPLOYEES, updatedList);
       return updatedList;
     });
+
+    recordOptimisticEmployeeMutation(
+      [
+        ...ids,
+        ...updatedTrainees.flatMap((t) => [t.id, t.employeeId, t.email?.toLowerCase()]),
+      ],
+      data,
+      30000
+    );
 
     // Auto-sync geofences for all updated trainees if workplace is provided
     if (data.companyName || data.hteId || data.registrationLocation) {

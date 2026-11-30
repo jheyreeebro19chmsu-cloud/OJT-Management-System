@@ -164,10 +164,14 @@ async function mapUpdatesToDbPayload(updates) {
     dbPayload.application_status = updates.applicationStatus ?? updates.application_status ?? updates.approvalStatus;
   }
   if (updates.instructorId !== undefined || updates.instructor_id !== undefined) {
-    dbPayload.instructor_id = updates.instructorId ?? updates.instructor_id;
+    const rawInst = updates.instructorId ?? updates.instructor_id;
+    if (!rawInst) dbPayload.instructor_id = null;
+    else if (isUuid(rawInst)) dbPayload.instructor_id = rawInst;
   }
   if (updates.hteId !== undefined || updates.hte_id !== undefined) {
-    dbPayload.hte_id = updates.hteId ?? updates.hte_id;
+    const rawHte = updates.hteId ?? updates.hte_id;
+    if (!rawHte) dbPayload.hte_id = null;
+    else if (isUuid(rawHte)) dbPayload.hte_id = rawHte;
   }
   if (updates.linkedAt !== undefined || updates.linked_at !== undefined) {
     dbPayload.linked_at = updates.linkedAt ?? updates.linked_at;
@@ -431,9 +435,11 @@ export default async function handler(req, res) {
       const email = query?.email;
       const includeMeta = query?.includeMeta === '1' || query?.includeMeta === 'true';
 
+      const forceFresh = query?.fresh === '1' || query?.fresh === 'true';
+
       if (includeMeta && !id && !email) {
-        res.setHeader('Cache-Control', 'public, s-maxage=15, stale-while-revalidate=45');
-        if (_bootstrapMetaCache.data && _bootstrapMetaCache.expiresAt > Date.now()) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+        if (!forceFresh && _bootstrapMetaCache.data && _bootstrapMetaCache.expiresAt > Date.now()) {
           return sendJson(res, 200, _bootstrapMetaCache.data);
         }
         try {
@@ -473,10 +479,11 @@ export default async function handler(req, res) {
         });
       }
 
-      if (!id && !email && _employeesListCache.data && _employeesListCache.expiresAt > Date.now()) {
-        res.setHeader('Cache-Control', 'public, s-maxage=15, stale-while-revalidate=45');
+      if (!id && !email && !forceFresh && _employeesListCache.data && _employeesListCache.expiresAt > Date.now()) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
         return sendJson(res, 200, _employeesListCache.data);
       }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
 
       let queryBuilder = supabase.from('employees').select(EMP_LIGHT_COLS);
       if (id) {
@@ -589,23 +596,73 @@ export default async function handler(req, res) {
     // POST / PUT: Update or Upsert employee
     if (req.method === 'POST' || req.method === 'PUT') {
       _bootstrapMetaCache = { data: null, expiresAt: 0 };
+      _employeesListCache = { data: null, expiresAt: 0 };
       const body = await parseBody(req);
       const targetId = body.id || query?.id;
       const updates = body.updates || body;
 
-      // Handle batch / bulk updates
+      // Handle batch / bulk updates (preserves each trainee's existing registration_location.documents & pass status!)
       if (body.traineeIds && Array.isArray(body.traineeIds) && body.traineeIds.length > 0) {
         const dbPayload = await mapUpdatesToDbPayload(updates);
         const ids = body.traineeIds.filter(Boolean);
         const uuidIds = ids.filter(isUuid);
         const nonUuidIds = ids.filter((id) => !isUuid(id));
 
-        const promises = [];
-        if (uuidIds.length > 0) {
-          promises.push(supabase.from('employees').update(dbPayload).in('id', uuidIds));
+        let existingRows = [];
+        if (dbPayload.registration_location) {
+          try {
+            const fetchPromises = [];
+            if (uuidIds.length > 0) {
+              fetchPromises.push(supabase.from('employees').select('id, employee_id, registration_location').in('id', uuidIds));
+            }
+            if (nonUuidIds.length > 0) {
+              fetchPromises.push(supabase.from('employees').select('id, employee_id, registration_location').in('employee_id', nonUuidIds));
+            }
+            const fetched = await withTimeout(Promise.all(fetchPromises), 5000);
+            for (const r of fetched) {
+              if (Array.isArray(r?.data)) existingRows.push(...r.data);
+            }
+          } catch {}
         }
-        if (nonUuidIds.length > 0) {
-          promises.push(supabase.from('employees').update(dbPayload).in('employee_id', nonUuidIds));
+
+        const promises = [];
+        if (dbPayload.registration_location && existingRows.length > 0) {
+          for (const row of existingRows) {
+            const curLoc =
+              typeof row.registration_location === 'object' && row.registration_location !== null
+                ? row.registration_location
+                : {};
+            const mergedLoc = {
+              ...curLoc,
+              ...dbPayload.registration_location,
+              documents: curLoc.documents ? sanitizeDocuments(curLoc.documents) : (dbPayload.registration_location.documents || undefined),
+              documentsPassed:
+                updates.documentsPassed !== undefined
+                  ? Boolean(updates.documentsPassed)
+                  : (curLoc.documentsPassed !== undefined ? curLoc.documentsPassed : true),
+              documentsStatus:
+                updates.documentsStatus !== undefined
+                  ? updates.documentsStatus
+                  : (curLoc.documentsStatus || 'passed'),
+            };
+            promises.push(
+              supabase
+                .from('employees')
+                .update({ ...dbPayload, registration_location: mergedLoc })
+                .eq('id', row.id)
+            );
+          }
+        } else {
+          const safeBatchPayload = { ...dbPayload };
+          if (safeBatchPayload.registration_location && updates.submittedDocuments === undefined) {
+            delete safeBatchPayload.registration_location;
+          }
+          if (uuidIds.length > 0) {
+            promises.push(supabase.from('employees').update(safeBatchPayload).in('id', uuidIds));
+          }
+          if (nonUuidIds.length > 0) {
+            promises.push(supabase.from('employees').update(safeBatchPayload).in('employee_id', nonUuidIds));
+          }
         }
 
         let results = [];
@@ -613,13 +670,14 @@ export default async function handler(req, res) {
           results = await withTimeout(Promise.all(promises), 7500);
         } catch (bErr) {
           console.warn('Batch update employees timeout:', bErr.message);
-          return sendJson(res, 200, { success: true, count: ids.length, updated: dbPayload, warning: 'Database slow' });
+          return sendJson(res, 503, { success: false, count: ids.length, updated: dbPayload, warning: 'Database slow' });
         }
         const error = results.find((r) => r.error)?.error;
         if (error) {
           console.warn('Batch update employees error:', error.message);
-          return sendJson(res, 200, { success: false, warning: error.message, count: ids.length });
+          return sendJson(res, 500, { success: false, warning: error.message, count: ids.length });
         }
+        syncAccountsIndex();
         return sendJson(res, 200, { success: true, count: ids.length, updated: dbPayload });
       }
 
@@ -698,33 +756,36 @@ export default async function handler(req, res) {
         return sendJson(res, 500, { success: false, warning: error.message, updated: dbPayload });
       }
 
-      // 3. Sync documents into dedicated documents table in database
-      if (targetEmpUuid && dbPayload.registration_location?.documents) {
-        try {
-          const docEntries = Object.entries(dbPayload.registration_location.documents);
-          for (const [docKey, docVal] of docEntries) {
-            if (docVal && typeof docVal === 'object') {
-              const fileName = docVal.name || `${docKey}.pdf`;
-              const rawPath = docVal.fileUrl || docVal.dataUrl || '';
-              // Only insert valid HTTP storage URLs into the documents table file_path column
-              const filePath = (typeof rawPath === 'string' && (rawPath.startsWith('http://') || rawPath.startsWith('https://')))
-                ? rawPath
-                : '';
-              if (filePath) {
-                await supabase.from('documents').delete().eq('employee_id', targetEmpUuid).eq('file_name', fileName);
-                await supabase.from('documents').insert({
-                  employee_id: targetEmpUuid,
-                  file_name: fileName,
-                  file_path: filePath,
-                  file_type: docVal.fileType || 'application/pdf',
-                  file_size: docVal.size || 0,
-                  created_at: docVal.uploadedAt || new Date().toISOString(),
-                });
-              }
+      // 3. Sync documents into dedicated documents table in background (2 bulk queries instead of 20 sequential awaits)
+      if (targetEmpUuid && updates.submittedDocuments !== undefined && dbPayload.registration_location?.documents) {
+        const docEntries = Object.entries(dbPayload.registration_location.documents);
+        const rowsToInsert = [];
+        for (const [docKey, docVal] of docEntries) {
+          if (docVal && typeof docVal === 'object') {
+            const fileName = docVal.name || `${docKey}.pdf`;
+            const rawPath = docVal.fileUrl || docVal.dataUrl || '';
+            const filePath = (typeof rawPath === 'string' && (rawPath.startsWith('http://') || rawPath.startsWith('https://')))
+              ? rawPath
+              : '';
+            if (filePath) {
+              rowsToInsert.push({
+                employee_id: targetEmpUuid,
+                file_name: fileName,
+                file_path: filePath,
+                file_type: docVal.fileType || 'application/pdf',
+                file_size: docVal.size || 0,
+                created_at: docVal.uploadedAt || new Date().toISOString(),
+              });
             }
           }
-        } catch (syncErr) {
-          console.warn('Sync to documents table notice:', syncErr);
+        }
+        if (rowsToInsert.length > 0) {
+          Promise.resolve()
+            .then(async () => {
+              await supabase.from('documents').delete().eq('employee_id', targetEmpUuid).in('file_name', rowsToInsert.map((r) => r.file_name));
+              await supabase.from('documents').insert(rowsToInsert);
+            })
+            .catch((syncErr) => console.warn('Sync to documents table notice:', syncErr));
         }
       }
 
