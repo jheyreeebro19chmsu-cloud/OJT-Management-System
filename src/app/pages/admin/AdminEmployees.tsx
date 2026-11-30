@@ -234,19 +234,21 @@ export function AdminEmployees() {
         )
       );
     };
-    const specific = getEmployeeRequiredDocuments(empId).filter((r) => !isStandardRequirement(r));
-    const globalCustom = (requiredDocuments || []).filter((r) => !isStandardRequirement(r));
+    const specific = getEmployeeRequiredDocuments(empId).filter(
+      (r) =>
+        !isStandardRequirement(r) &&
+        Boolean(
+          r.employeeId &&
+            r.employeeId !== 'all' &&
+            (r.employeeId === emp.id || (emp.employeeId && r.employeeId === emp.employeeId)) &&
+            r.uploadedBy !== 'Instructor' &&
+            !/^required document added by\b/i.test(String(r.description || ''))
+        )
+    );
 
     const map = new Map<string, RequiredDocument>();
     for (const r of specific) {
       if (r && r.id) map.set(r.id, r);
-    }
-    for (const r of globalCustom) {
-      if (r && r.id && !map.has(r.id)) {
-        if (!r.assignedEmployeeIds || r.assignedEmployeeIds.length === 0 || r.assignedEmployeeIds.includes('all') || r.assignedEmployeeIds.includes(empId)) {
-          map.set(r.id, r);
-        }
-      }
     }
     // Also surface any extra custom documents uploaded directly by the trainee in OJT Documents (`+ Add Document`)
     const submitted = (emp.submittedDocuments || {}) as Record<string, any>;

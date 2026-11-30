@@ -278,8 +278,18 @@ export function Documents() {
       };
     });
 
-    // 2. Add custom requirements added by the instructor or trainee
+    // 2. Add only additional documents personally created by THIS specific trainee (never global/instructor items on login)
     for (const custom of customRequiredDocs) {
+      const isOwnTraineeCustomDoc = Boolean(
+        employee &&
+          custom.employeeId &&
+          custom.employeeId !== 'all' &&
+          (custom.employeeId === employee.id || (employee.employeeId && custom.employeeId === employee.employeeId)) &&
+          custom.uploadedBy !== 'Instructor' &&
+          !/^required document added by\b/i.test(String(custom.description || ''))
+      );
+      if (!isOwnTraineeCustomDoc) continue;
+
       const isAlreadyCovered = list.some((d) => {
         return (
           d.key === custom.id ||
@@ -340,9 +350,13 @@ export function Documents() {
       }
     }
 
-    // 3. Also include any extra custom documents present in submittedDocs that are not in list
+    // 3. Also include any extra custom documents actually uploaded in submittedDocs by this trainee that are not in list
     for (const [key, docItem] of Object.entries(submittedDocs)) {
       if (!docItem || typeof docItem !== 'object') continue;
+      const hasUploadedFile = Boolean(
+        docItem.fileUrl || docItem.dataUrl || docItem.name || (Array.isArray(docItem.files) && docItem.files.length > 0)
+      );
+      if (!hasUploadedFile) continue;
       const itemTitle = String((docItem as any).title || '').toLowerCase().trim();
       const isCovered = list.some(
         (d) =>
