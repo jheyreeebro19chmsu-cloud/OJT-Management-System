@@ -223,13 +223,15 @@ async function lookupAccountInStorageIndex(cleanId, lowerId, authUserId = '') {
 }
 
 async function findEmployeeByIdentifier(cleanId, lowerId, authUserId = '') {
+  let dbFailed = false;
   try {
     if (authUserId && isUuid(authUserId)) {
       const { data: byUuid, error: uuidErr } = await withTimeout(
         supabaseAdmin.from('employees').select(EMP_AUTH_COLS).eq('id', authUserId).limit(1).maybeSingle(),
         3500
       );
-      if (!uuidErr && byUuid) return byUuid;
+      if (uuidErr) dbFailed = true;
+      else if (byUuid) return byUuid;
     }
 
     if (lowerId && lowerId.includes('@')) {
@@ -237,42 +239,53 @@ async function findEmployeeByIdentifier(cleanId, lowerId, authUserId = '') {
         supabaseAdmin.from('employees').select(EMP_AUTH_COLS).eq('email', lowerId).limit(1).maybeSingle(),
         3500
       );
-      if (!emailErr && byExactEmail) return byExactEmail;
+      if (emailErr) dbFailed = true;
+      else if (byExactEmail) return byExactEmail;
 
       const { data: byIlikeEmail, error: ilikeErr } = await withTimeout(
         supabaseAdmin.from('employees').select(EMP_AUTH_COLS).ilike('email', lowerId).limit(1).maybeSingle(),
         3500
       );
-      if (!ilikeErr && byIlikeEmail) return byIlikeEmail;
+      if (ilikeErr) dbFailed = true;
+      else if (byIlikeEmail) return byIlikeEmail;
     } else if (cleanId) {
       const { data: byExactEmpId, error: empErr } = await withTimeout(
         supabaseAdmin.from('employees').select(EMP_AUTH_COLS).eq('employee_id', cleanId).limit(1).maybeSingle(),
         3500
       );
-      if (!empErr && byExactEmpId) return byExactEmpId;
+      if (empErr) dbFailed = true;
+      else if (byExactEmpId) return byExactEmpId;
 
-      const { data: byIlikeEmpId } = await withTimeout(
+      const { data: byIlikeEmpId, error: ilikeEmpErr } = await withTimeout(
         supabaseAdmin.from('employees').select(EMP_AUTH_COLS).ilike('employee_id', cleanId).limit(1).maybeSingle(),
         3500
       );
-      if (byIlikeEmpId) return byIlikeEmpId;
+      if (ilikeEmpErr) dbFailed = true;
+      else if (byIlikeEmpId) return byIlikeEmpId;
     }
   } catch (err) {
+    dbFailed = true;
     console.warn('findEmployeeByIdentifier DB fallback to Storage index:', err?.message || err);
   }
 
-  const fromIndex = await lookupAccountInStorageIndex(cleanId, lowerId, authUserId);
-  return fromIndex.employee;
+  // Only consult Storage index if DB timed out / errored — NEVER resurrect deleted accounts when DB cleanly returned 0 rows!
+  if (dbFailed) {
+    const fromIndex = await lookupAccountInStorageIndex(cleanId, lowerId, authUserId);
+    return fromIndex.employee;
+  }
+  return null;
 }
 
 async function findHostByIdentifier(cleanId, lowerId, authUserId = '') {
+  let dbFailed = false;
   try {
     if (authUserId && isUuid(authUserId)) {
       const { data: byUuid, error: uuidErr } = await withTimeout(
         supabaseAdmin.from('host_supervisors').select(HOST_AUTH_COLS).eq('id', authUserId).limit(1).maybeSingle(),
         3500
       );
-      if (!uuidErr && byUuid) return byUuid;
+      if (uuidErr) dbFailed = true;
+      else if (byUuid) return byUuid;
     }
 
     if (lowerId && lowerId.includes('@')) {
@@ -280,20 +293,26 @@ async function findHostByIdentifier(cleanId, lowerId, authUserId = '') {
         supabaseAdmin.from('host_supervisors').select(HOST_AUTH_COLS).eq('email', lowerId).limit(1).maybeSingle(),
         3500
       );
-      if (!emailErr && byEmail) return byEmail;
+      if (emailErr) dbFailed = true;
+      else if (byEmail) return byEmail;
 
-      const { data: byIlike } = await withTimeout(
+      const { data: byIlike, error: ilikeErr } = await withTimeout(
         supabaseAdmin.from('host_supervisors').select(HOST_AUTH_COLS).ilike('email', lowerId).limit(1).maybeSingle(),
         3500
       );
-      if (byIlike) return byIlike;
+      if (ilikeErr) dbFailed = true;
+      else if (byIlike) return byIlike;
     }
   } catch (err) {
+    dbFailed = true;
     console.warn('findHostByIdentifier DB fallback to Storage index:', err?.message || err);
   }
 
-  const fromIndex = await lookupAccountInStorageIndex(cleanId, lowerId, authUserId);
-  return fromIndex.hostSupervisor;
+  if (dbFailed) {
+    const fromIndex = await lookupAccountInStorageIndex(cleanId, lowerId, authUserId);
+    return fromIndex.hostSupervisor;
+  }
+  return null;
 }
 
 export default async function handler(req, res) {
@@ -439,6 +458,17 @@ export default async function handler(req, res) {
       if (!matchedEmp) {
         matchedHost = await findHostByIdentifier(targetEmail, targetEmail, userId);
       }
+    }
+
+    // Block deleted/unregistered accounts from logging in via orphaned auth.users records
+    const isAdminMeta = authData.user?.user_metadata?.role === 'admin';
+    if (!matchedEmp && !matchedHost && !isAdminMeta) {
+      await supabaseAdmin.auth.admin.deleteUser(userId).catch(() => {});
+      return res.status(403).json({
+        success: false,
+        code: 'ACCOUNT_NOT_FOUND',
+        error: 'Account not found or has been removed from the system. Please register a new account.',
+      });
     }
 
     return res.status(200).json({

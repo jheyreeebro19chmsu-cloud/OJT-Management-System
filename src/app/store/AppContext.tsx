@@ -2329,6 +2329,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
             return nextU;
           });
         }
+      } else if (type === 'employee_deleted' && (payload.id || payload.email)) {
+        const delId = payload.id;
+        const delEmail = payload.email ? normalizeEmail(payload.email) : '';
+        setEmployees((prev) => {
+          const next = prev.filter(
+            (e) =>
+              e.id !== delId &&
+              e.employeeId !== delId &&
+              (!delEmail || !e.email || normalizeEmail(e.email) !== delEmail)
+          );
+          saveToStorage(STORAGE_KEYS.EMPLOYEES, next);
+          return next;
+        });
+        const curU = currentUserRef.current;
+        if (
+          curU &&
+          (curU.id === delId ||
+            curU.employeeId === delId ||
+            (delEmail && curU.email && normalizeEmail(curU.email) === delEmail))
+        ) {
+          clearAuthStorage();
+          setRawCurrentUser(null);
+          supabase.auth.signOut().catch(() => {});
+          toast.error('Your account has been removed from the system.');
+        }
       } else if (type === 'attendance_updated' && payload.record) {
         setTimeRecords((prev) => {
           const merged = mergeTimeRecords([payload.record], prev);
@@ -2550,6 +2575,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 saveToStorage(STORAGE_KEYS.CURRENT_USER, nextUser);
                 return nextUser;
               });
+            } else if (curU.role === 'employee' && !getActiveOptimisticMutation(curU as any)) {
+              // Trainee account no longer exists in database (deleted/declined) -> revoke stale session immediately
+              clearAuthStorage();
+              setRawCurrentUser(null);
+              supabase.auth.signOut().catch(() => {});
+              toast.error('Your account is no longer registered in the system.');
             }
           }
 
@@ -3231,20 +3262,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
             : undefined;
 
           if (!matchedEmp && !matchedHost) {
-            const authEmail = normalizeEmail(data.authUser.email || rawId);
-            const healEmp = buildHealEmployee(data.authUser, authEmail);
-            try {
-              const saved = await supabaseService.createEmployee(healEmp);
-              matchedEmp = saved || healEmp;
-            } catch {
-              matchedEmp = healEmp;
+            if (data.authUser?.user_metadata?.role === 'admin') {
+              const authEmail = normalizeEmail(data.authUser.email || rawId);
+              matchedEmp = buildHealEmployee(data.authUser, authEmail);
+            } else {
+              await supabase.auth.signOut().catch(() => {});
+              recordLoginError('Account not found or has been removed from the system. Please register a new account.');
+              return null;
             }
           }
 
           return finalizeLoggedInUser(matchedEmp, matchedHost, data.authUser, password);
         }
 
-        if (res.status === 401 || res.status === 400) {
+        if (res.status === 401 || res.status === 403 || res.status === 400) {
           recordLoginError(data?.error || 'Wrong credentials. Invalid email or password. Please try again.');
           return null;
         }
@@ -3464,30 +3495,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     let matchedEmp: Employee | undefined = undefined;
     let matchedHost: HostSupervisor | undefined = undefined;
-
-    // Step 1: Check memory + local storage cached records first
     const cachedEmployees = loadFromStorage<Employee[]>(STORAGE_KEYS.EMPLOYEES, []);
     const cachedHosts = loadFromStorage<HostSupervisor[]>(STORAGE_KEYS.HOST_SUPERVISORS, []);
     const allEmps = employees.length > 0 ? employees : cachedEmployees;
     const allHosts = hostSupervisors.length > 0 ? hostSupervisors : cachedHosts;
 
-    matchedEmp = allEmps.find(
-      (e) =>
-        (authEmail && e.email && normalizeEmail(e.email) === authEmail) ||
-        (authId && (e.id === authId || e.userId === authId))
-    );
-
-    if (!matchedEmp) {
-      matchedHost = allHosts.find(
-        (h) =>
-          (authEmail && h.email && normalizeEmail(h.email) === authEmail) ||
-          (authId && h.id === authId)
-      );
-    }
-
-    // Step 2: Parallel 3-way race across Supabase Storage CDN (~120ms, zero DB load), direct PostgREST, and /api/auth-login
+    // Step 1: Verify against authoritative cloud DB (/api/auth-login + direct Supabase) FIRST when online
+    // so deleted accounts never resurrect from stale localStorage or CDN index!
     const cloudReady = useSupabase || isSupabaseConfigured();
-    if (!matchedEmp && !matchedHost && (authEmail || authId)) {
+    let dbConfirmedEmpty = false;
+    if (cloudReady && (authEmail || authId)) {
       type LookupOutcome = { emp?: Employee; host?: HostSupervisor; authoritativeEmpty?: boolean };
 
       const mapRawHost = (rawHost: any): HostSupervisor => ({
@@ -3513,7 +3530,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (idxRes.hostSupervisor) {
             return { host: mapRawHost(idxRes.hostSupervisor) };
           }
-          return { authoritativeEmpty: false }; // Storage index may lag brand-new account by seconds; check DB/API before declaring empty
+          return { authoritativeEmpty: false };
         } catch {
           return { authoritativeEmpty: false };
         }
@@ -3586,40 +3603,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return { authoritativeEmpty: false };
       };
 
-      const storagePromise = lookupViaStorageIndex();
-      const directPromise = lookupViaDirectSupabase();
-      const apiPromise = lookupViaServerApi();
+      const [apiRes, directRes] = await Promise.all([lookupViaServerApi(), lookupViaDirectSupabase()]);
+      const foundAuthoritative = apiRes.emp || directRes.emp ? { emp: apiRes.emp || directRes.emp } : (apiRes.host || directRes.host ? { host: apiRes.host || directRes.host } : null);
 
-      // Resolve in 0ms as soon as ANY source finds the user; only conclude "new user" once a healthy DB/API check confirms not found
-      const winner = await new Promise<{ emp?: Employee; host?: HostSupervisor } | null>((resolve) => {
-        let resolved = false;
-        let pendingCount = 3;
-        const finish = (val: { emp?: Employee; host?: HostSupervisor } | null) => {
-          if (resolved) return;
-          resolved = true;
-          resolve(val);
-        };
-
-        const handleOutcome = (res: LookupOutcome, allowShortGrace: boolean) => {
-          pendingCount -= 1;
-          if (res?.emp || res?.host) {
-            finish(res);
-            return;
-          }
-          if (pendingCount === 0) {
-            finish(null);
-            return;
-          }
-          if (allowShortGrace && res?.authoritativeEmpty) {
-            // Healthy DB/API confirmed account is not in tables; allow brief 400ms grace for sibling check then proceed to /register
-            setTimeout(() => finish(null), 400);
-          }
-        };
-
-        storagePromise.then((res) => handleOutcome(res, false));
-        directPromise.then((res) => handleOutcome(res, true));
-        apiPromise.then((res) => handleOutcome(res, true));
-      });
+      let winner: { emp?: Employee; host?: HostSupervisor } | null = foundAuthoritative;
+      if (!winner) {
+        if (apiRes.authoritativeEmpty || directRes.authoritativeEmpty) {
+          dbConfirmedEmpty = true;
+        } else {
+          // Only consult Storage index if BOTH server API and direct Supabase were unreachable
+          const idxFallback = await lookupViaStorageIndex();
+          if (idxFallback.emp || idxFallback.host) winner = idxFallback;
+        }
+      }
 
       if (winner?.emp) {
         matchedEmp = winner.emp;
@@ -3629,6 +3625,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
         matchedHost = winner.host;
         setHostSupervisors((prev) => [matchedHost!, ...prev.filter((h) => h.id !== matchedHost!.id)]);
         saveToStorage(STORAGE_KEYS.HOST_SUPERVISORS, [matchedHost!, ...cachedHosts.filter((h) => h.id !== matchedHost!.id)]);
+      }
+    }
+
+    // Step 2: Only fall back to local cached records when offline or DB was unreachable (never when DB confirmed deleted/missing!)
+    if (!matchedEmp && !matchedHost && !dbConfirmedEmpty) {
+      matchedEmp = allEmps.find(
+        (e) =>
+          (authEmail && e.email && normalizeEmail(e.email) === authEmail) ||
+          (authId && (e.id === authId || e.userId === authId))
+      );
+      if (!matchedEmp) {
+        matchedHost = allHosts.find(
+          (h) =>
+            (authEmail && h.email && normalizeEmail(h.email) === authEmail) ||
+            (authId && h.id === authId)
+        );
       }
     }
 
@@ -4944,15 +4956,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const targetHost = hostSupervisors.find((h) => h.id === id || h.employeeId === id);
     const targetEmail = targetEmp?.email || targetHost?.email;
 
-    // Remove from in-memory state and localStorage
+    // Remove from in-memory state and localStorage (always persist so deleted accounts never resurrect from localStorage!)
     const updatedEmployees = employees.filter((e) => e.id !== id && e.employeeId !== id);
     const updatedHosts = hostSupervisors.filter((h) => h.id !== id && h.employeeId !== id);
     setEmployees(updatedEmployees);
     setHostSupervisors(updatedHosts);
-    if (!useSupabase) {
-      saveToStorage(STORAGE_KEYS.EMPLOYEES, updatedEmployees);
-      saveToStorage(STORAGE_KEYS.HOST_SUPERVISORS, updatedHosts);
-    }
+    saveToStorage(STORAGE_KEYS.EMPLOYEES, updatedEmployees);
+    saveToStorage(STORAGE_KEYS.HOST_SUPERVISORS, updatedHosts);
 
     // Erase credentials from storage
     if (targetEmail) {
@@ -4982,9 +4992,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     }
 
-    // Delete permanently from Supabase database
+    // Delete permanently from Supabase database + Supabase Auth + Storage index
     if (useSupabase) {
-      supabaseService.deleteEmployee(id);
+      supabaseService.deleteEmployee(id, targetEmail);
       supabaseService.deleteHostSupervisor(id);
     }
   };

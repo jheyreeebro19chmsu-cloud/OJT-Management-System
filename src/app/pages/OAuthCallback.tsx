@@ -314,6 +314,7 @@ export default function OAuthCallback() {
         // ── 7B. Resilient Storage CDN + Server API + DB fallback if loginWithOAuthUser returned null ──
         let dbEmp: any = null;
         let dbHost: any = null;
+        let serverConfirmedMissing = false;
 
         if (email || authUser.id) {
           try {
@@ -326,16 +327,17 @@ export default function OAuthCallback() {
               ).then((r) => (r.ok ? r.json() : null)),
             ]);
 
-            if (storageIdxRes.status === 'fulfilled' && storageIdxRes.value) {
+            // Authoritative server DB lookup takes strict priority over cached Storage index / localStorage!
+            if (serverLookupRes.status === 'fulfilled' && serverLookupRes.value?.success === true) {
+              if (serverLookupRes.value.employee) dbEmp = serverLookupRes.value.employee;
+              else if (serverLookupRes.value.hostSupervisor) dbHost = serverLookupRes.value.hostSupervisor;
+              else serverConfirmedMissing = true;
+            } else if (storageIdxRes.status === 'fulfilled' && storageIdxRes.value) {
               if (storageIdxRes.value.employee) dbEmp = storageIdxRes.value.employee;
               else if (storageIdxRes.value.hostSupervisor) dbHost = storageIdxRes.value.hostSupervisor;
             }
-            if (!dbEmp && !dbHost && serverLookupRes.status === 'fulfilled' && serverLookupRes.value) {
-              if (serverLookupRes.value.employee) dbEmp = serverLookupRes.value.employee;
-              else if (serverLookupRes.value.hostSupervisor) dbHost = serverLookupRes.value.hostSupervisor;
-            }
 
-            if (!dbEmp && !dbHost && !hookCompletedCleanly && isSupabaseConfigured() && cleanEmail) {
+            if (!dbEmp && !dbHost && !serverConfirmedMissing && !hookCompletedCleanly && isSupabaseConfigured() && cleanEmail) {
               const empCols =
                 'id, employee_id, email, name, department, position, company_name, supervisor_name, school_name, campus, course, start_date, end_date, required_hours, photo, face_registered, active, academic_year, application_status, created_at';
               const hostCols = 'id, name, email, company_name, position, active, is_approved, created_at';
@@ -363,8 +365,8 @@ export default function OAuthCallback() {
           }
         }
 
-        // ── 7C. Check in-memory AppContext state ──
-        if (!dbEmp && !dbHost) {
+        // ── 7C. Check in-memory AppContext state ONLY if server DB did NOT confirm account missing/deleted ──
+        if (!dbEmp && !dbHost && !serverConfirmedMissing) {
           const inMemEmp = employees?.find(
             (e: any) =>
               (e.email && e.email.trim().toLowerCase() === email) ||
@@ -380,8 +382,8 @@ export default function OAuthCallback() {
           else if (inMemHost) dbHost = inMemHost;
         }
 
-        // ── 7D. Check localStorage backup ──
-        if (!dbEmp && !dbHost && typeof window !== 'undefined') {
+        // ── 7D. Check localStorage backup ONLY if server DB did NOT confirm account missing/deleted ──
+        if (!dbEmp && !dbHost && !serverConfirmedMissing && typeof window !== 'undefined') {
           try {
             const cachedEmps = JSON.parse(localStorage.getItem('ojt_employees') || '[]');
             dbEmp = cachedEmps.find((e: any) => e.email && e.email.trim().toLowerCase() === email);

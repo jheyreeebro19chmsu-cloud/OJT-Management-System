@@ -367,53 +367,56 @@ async function readStorageAccountsIndex() {
   return null;
 }
 
-function syncStorageAccountsIndexAsync() {
-  Promise.all([
-    supabase
-      .from('employees')
-      .select(
-        'id, employee_id, email, name, department, position, company_name, supervisor_name, school_name, campus, course, start_date, end_date, required_hours, photo, face_registered, active, academic_year, instructor_id, hte_id, application_status, registration_location, created_at'
-      )
-      .limit(1000),
-    supabase.from('host_supervisors').select(HOST_LIGHT_COLS).limit(200),
-  ])
-    .then(async ([empRes, hostRes]) => {
-      if (empRes.error) return;
-      const compactEmps = (empRes.data || []).map((e) => {
-        const out = {};
-        for (const [k, v] of Object.entries(e)) {
-          if (v !== null && v !== undefined && v !== '') {
-            if (k === 'photo' && String(v).startsWith('data:')) continue;
-            if (k === 'registration_location' && v && typeof v === 'object') {
-              out[k] = {
-                lat: v.lat,
-                lng: v.lng,
-                radius: v.radius,
-                address: v.address,
-                documentsPassed: v.documentsPassed,
-                documentsStatus: v.documentsStatus,
-                documents: v.documents ? sanitizeDocuments(v.documents) : undefined,
-              };
-              continue;
-            }
-            out[k] = v;
+async function syncStorageAccountsIndex() {
+  try {
+    const [empRes, hostRes] = await Promise.all([
+      supabase
+        .from('employees')
+        .select(
+          'id, employee_id, email, name, department, position, company_name, supervisor_name, school_name, campus, course, start_date, end_date, required_hours, photo, face_registered, active, academic_year, instructor_id, hte_id, application_status, registration_location, created_at'
+        )
+        .limit(1000),
+      supabase.from('host_supervisors').select(HOST_LIGHT_COLS).limit(200),
+    ]);
+    if (empRes.error) return;
+    const compactEmps = (empRes.data || []).map((e) => {
+      const out = {};
+      for (const [k, v] of Object.entries(e)) {
+        if (v !== null && v !== undefined && v !== '') {
+          if (k === 'photo' && String(v).startsWith('data:')) continue;
+          if (k === 'registration_location' && v && typeof v === 'object') {
+            out[k] = {
+              lat: v.lat,
+              lng: v.lng,
+              radius: v.radius,
+              address: v.address,
+              documentsPassed: v.documentsPassed,
+              documentsStatus: v.documentsStatus,
+              documents: v.documents ? sanitizeDocuments(v.documents) : undefined,
+            };
+            continue;
           }
+          out[k] = v;
         }
-        return out;
-      });
-      const payload = {
-        updatedAt: new Date().toISOString(),
-        employees: compactEmps,
-        hostSupervisors: hostRes.data || [],
-      };
-      const buf = Buffer.from(JSON.stringify(payload), 'utf8');
-      await supabase.storage.from('face-photos').upload('settings/accounts_index.json', buf, {
-        contentType: 'application/json',
-        cacheControl: '60',
-        upsert: true,
-      });
-    })
-    .catch(() => {});
+      }
+      return out;
+    });
+    const payload = {
+      updatedAt: new Date().toISOString(),
+      employees: compactEmps,
+      hostSupervisors: hostRes.data || [],
+    };
+    const buf = Buffer.from(JSON.stringify(payload), 'utf8');
+    await supabase.storage.from('face-photos').upload('settings/accounts_index.json', buf, {
+      contentType: 'application/json',
+      cacheControl: '0',
+      upsert: true,
+    });
+  } catch {}
+}
+
+function syncStorageAccountsIndexAsync() {
+  syncStorageAccountsIndex().catch(() => {});
 }
 
 export default async function handler(req, res) {
@@ -818,28 +821,98 @@ export default async function handler(req, res) {
       return sendJson(res, 200, { success: true, data });
     }
 
-    // DELETE: Delete employee
+    // DELETE: Permanently delete employee from SQL, Supabase Auth (auth.users), and accounts_index.json
     if (req.method === 'DELETE') {
+      _employeesListCache = { data: null, expiresAt: 0 };
+      _bootstrapMetaCache = { data: null, expiresAt: 0 };
       const id = query?.id || (typeof req.body === 'string' ? JSON.parse(req.body)?.id : req.body?.id);
-      if (!id) {
+      const emailHint = String(query?.email || '').trim().toLowerCase();
+      if (!id && !emailHint) {
         return sendJson(res, 400, { error: 'Missing employee id' });
       }
 
-      let deleteQuery = supabase.from('employees').delete();
-      if (isUuid(id)) {
-        deleteQuery = deleteQuery.eq('id', id);
-      } else {
-        deleteQuery = deleteQuery.eq('employee_id', id);
-      }
+      // 1. Resolve existing employee UUID & email before deleting so we can also revoke their Supabase Auth user
+      let targetUuid = isUuid(id) ? id : null;
+      let targetEmail = emailHint;
+      let targetEmpCode = !isUuid(id) ? id : null;
+      try {
+        let findQuery = supabase.from('employees').select('id, employee_id, email').limit(1);
+        if (targetUuid) findQuery = findQuery.eq('id', targetUuid);
+        else if (id) findQuery = findQuery.eq('employee_id', id);
+        else findQuery = findQuery.eq('email', targetEmail);
+        const { data: foundRow } = await findQuery.maybeSingle();
+        if (foundRow) {
+          targetUuid = foundRow.id || targetUuid;
+          targetEmpCode = foundRow.employee_id || targetEmpCode;
+          if (foundRow.email) targetEmail = String(foundRow.email).trim().toLowerCase();
+        }
+      } catch {}
 
+      // 2. Delete from employees table (and host_supervisors if applicable)
+      let deleteQuery = supabase.from('employees').delete();
+      if (targetUuid) {
+        deleteQuery = deleteQuery.eq('id', targetUuid);
+      } else if (id) {
+        deleteQuery = deleteQuery.eq('employee_id', id);
+      } else {
+        deleteQuery = deleteQuery.eq('email', targetEmail);
+      }
       const { error } = await deleteQuery;
       if (error) {
         return sendJson(res, 500, { error: error.message });
       }
 
-      _employeesListCache = { data: null, expiresAt: 0 };
-      syncStorageAccountsIndexAsync();
-      return sendJson(res, 200, { success: true });
+      try {
+        if (targetUuid) await supabase.from('host_supervisors').delete().eq('id', targetUuid);
+        else if (targetEmail) await supabase.from('host_supervisors').delete().eq('email', targetEmail);
+      } catch {}
+
+      // 3. Delete corresponding Supabase Auth user(s) so deleted accounts cannot log back in via Password or Google OAuth
+      try {
+        if (targetUuid) {
+          await supabase.auth.admin.deleteUser(targetUuid).catch(() => {});
+        }
+        if (targetEmail) {
+          const { data: listRes } = await supabase.auth.admin.listUsers({ perPage: 200 });
+          const matchingAuthUsers = (listRes?.users || []).filter(
+            (u) => u.email && String(u.email).trim().toLowerCase() === targetEmail && u.id !== targetUuid
+          );
+          for (const au of matchingAuthUsers) {
+            await supabase.auth.admin.deleteUser(au.id).catch(() => {});
+          }
+        }
+      } catch {}
+
+      // 4. Purge from trainee_documents_store.json if present & MUST await syncStorageAccountsIndex() before Vercel freezes lambda!
+      await Promise.all([
+        syncStorageAccountsIndex(),
+        (async () => {
+          try {
+            const { data: docBlob } = await supabase.storage.from('face-photos').download('settings/trainee_documents_store.json');
+            if (docBlob) {
+              const store = JSON.parse(await docBlob.text()) || {};
+              let changed = false;
+              for (const k of [targetUuid, targetEmpCode, id].filter(Boolean)) {
+                if (k in store) {
+                  delete store[k];
+                  changed = true;
+                }
+              }
+              if (changed) {
+                await supabase.storage
+                  .from('face-photos')
+                  .upload('settings/trainee_documents_store.json', Buffer.from(JSON.stringify(store), 'utf8'), {
+                    contentType: 'application/json',
+                    cacheControl: '0',
+                    upsert: true,
+                  });
+              }
+            }
+          } catch {}
+        })(),
+      ]);
+
+      return sendJson(res, 200, { success: true, deletedId: targetUuid || id });
     }
 
     return sendJson(res, 405, { error: 'Method not allowed' });

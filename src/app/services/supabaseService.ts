@@ -412,6 +412,7 @@ export type LiveSyncEventType =
   | 'requirement_updated'
   | 'monitoring_updated'
   | 'employee_updated'
+  | 'employee_deleted'
   | 'attendance_updated'
   | 'evaluation_updated'
   | 'geofence_updated'
@@ -1580,12 +1581,15 @@ export async function batchUpdateEmployees(
   }
 }
 
-export async function deleteEmployee(id: string): Promise<boolean> {
+export async function deleteEmployee(id: string, email?: string): Promise<boolean> {
   if (!isSupabaseConfigured()) return false;
+  _coreBootstrapCache = { data: null, expiresAt: 0 };
+  broadcastLiveEvent('employee_deleted', { id, email });
 
-  // 1. Primary path: Service role endpoint /api/employees
+  // 1. Primary path: Service role endpoint /api/employees (deletes SQL row + auth.users + updates accounts_index.json)
   try {
-    const res = await fetch(`/api/employees?id=${encodeURIComponent(id)}`, {
+    const emailParam = email ? `&email=${encodeURIComponent(email)}` : '';
+    const res = await fetch(`/api/employees?id=${encodeURIComponent(id)}${emailParam}`, {
       method: 'DELETE',
     });
     if (res.ok) return true;

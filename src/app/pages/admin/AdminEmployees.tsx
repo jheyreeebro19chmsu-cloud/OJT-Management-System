@@ -1237,6 +1237,18 @@ export function AdminEmployees() {
     };
   };
 
+  const matchesEmployeeSearch = (e: Partial<Employee>, rawQuery: string) => {
+    const q = rawQuery.trim().toLowerCase();
+    if (!q) return true;
+    const haystack = [e.name, e.employeeId, e.email, e.course, e.companyName, e.department]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    if (haystack.includes(q)) return true;
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return tokens.length > 1 && tokens.every((tok) => haystack.includes(tok));
+  };
+
   const filteredGroups = {
     pending: deduplicateAccounts(
       enrichedEmployees.filter(
@@ -1252,11 +1264,7 @@ export function AdminEmployees() {
             !isTraineeDeployed(e)) &&
           matchesYear(e) &&
           matchesHteFilter(e, selectedHte) &&
-          ((e.name || '').toLowerCase().includes(search.toLowerCase()) ||
-            (e.email || '').toLowerCase().includes(search.toLowerCase()) ||
-            (e.course || '').toLowerCase().includes(search.toLowerCase()) ||
-            (e.companyName || '').toLowerCase().includes(search.toLowerCase()) ||
-            (e.department || '').toLowerCase().includes(search.toLowerCase()))
+          matchesEmployeeSearch(e, search)
       )
     ),
     student: deduplicateAccounts(
@@ -1270,11 +1278,7 @@ export function AdminEmployees() {
           isTraineeDeployed(e) &&
           matchesYear(e) &&
           matchesHteFilter(e, selectedHte) &&
-          ((e.name || '').toLowerCase().includes(search.toLowerCase()) ||
-            (e.employeeId || '').toLowerCase().includes(search.toLowerCase()) ||
-            (e.course || '').toLowerCase().includes(search.toLowerCase()) ||
-            (e.companyName || '').toLowerCase().includes(search.toLowerCase()) ||
-            (e.department || '').toLowerCase().includes(search.toLowerCase()))
+          matchesEmployeeSearch(e, search)
       )
     ),
     instructor: deduplicateAccounts(
@@ -1284,9 +1288,7 @@ export function AdminEmployees() {
           e.approvalStatus !== 'pending' &&
           e.applicationStatus !== 'pending' &&
           getEmployeeGroup(e) === 'instructor' &&
-          ((e.name || '').toLowerCase().includes(search.toLowerCase()) ||
-            (e.employeeId || '').toLowerCase().includes(search.toLowerCase()) ||
-            (e.department || '').toLowerCase().includes(search.toLowerCase()))
+          matchesEmployeeSearch(e, search)
       )
     ),
     hte: deduplicateAccounts([
@@ -1297,10 +1299,7 @@ export function AdminEmployees() {
           e.applicationStatus !== 'pending' &&
           getEmployeeGroup(e) === 'hte' &&
           matchesYear(e) &&
-          ((e.name || '').toLowerCase().includes(search.toLowerCase()) ||
-            (e.employeeId || '').toLowerCase().includes(search.toLowerCase()) ||
-            (e.companyName || '').toLowerCase().includes(search.toLowerCase()) ||
-            (e.department || '').toLowerCase().includes(search.toLowerCase()))
+          matchesEmployeeSearch(e, search)
       ),
       ...(hostSupervisors || []).map((h) => ({
         id: h.id,
@@ -1324,10 +1323,7 @@ export function AdminEmployees() {
       } as Employee)).filter(
         (h) =>
           matchesYear(h) &&
-          ((h.name || '').toLowerCase().includes(search.toLowerCase()) ||
-            (h.employeeId || '').toLowerCase().includes(search.toLowerCase()) ||
-            (h.companyName || '').toLowerCase().includes(search.toLowerCase()) ||
-            (h.department || '').toLowerCase().includes(search.toLowerCase()))
+          matchesEmployeeSearch(h, search)
       ),
     ]),
   };
