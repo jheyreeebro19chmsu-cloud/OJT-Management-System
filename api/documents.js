@@ -388,7 +388,26 @@ export default async function handler(req, res) {
       // Action: Retrieve DTTR (Monthly DTTR Tasks + Attendance Time Records)
       if (action === 'get-dttr') {
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
-        const parsed = await readSettingsJsonFast('dttr_store.json', { monthlyDttrs: [], timeRecords: [] });
+        let parsed = _settingsStoreCache.get('dttr_store.json')?.data;
+        if (!parsed) {
+          try {
+            const { data: signed } = await supabase.storage
+              .from('face-photos')
+              .createSignedUrl('settings/dttr_store.json', 60);
+            if (signed?.signedUrl) {
+              const r = await fetch(`${signed.signedUrl}&t=${Date.now()}`, { cache: 'no-store' });
+              if (r.ok) {
+                parsed = await r.json();
+                if (parsed && typeof parsed === 'object') {
+                  setSettingsCache('dttr_store.json', parsed, 15000);
+                }
+              }
+            }
+          } catch {}
+        }
+        if (!parsed) {
+          parsed = await readSettingsJsonFast('dttr_store.json', { monthlyDttrs: [], timeRecords: [] }, true);
+        }
         return sendJson(
           res,
           200,
@@ -940,16 +959,35 @@ export default async function handler(req, res) {
       // Support server-side save of DTTR (Monthly DTTR Tasks + Attendance Time Records) with fast atomic delta merge
       if (body.action === 'save-dttr') {
         try {
-          let existingStore = { monthlyDttrs: [], timeRecords: [] };
-          try {
-            const { data: dlBlob, error: dlErr } = await supabase.storage
-              .from('face-photos')
-              .download('settings/dttr_store.json');
-            if (!dlErr && dlBlob) {
-              const parsed = JSON.parse(await dlBlob.text());
-              if (parsed && typeof parsed === 'object') existingStore = parsed;
-            }
-          } catch { }
+          let existingStore = _settingsStoreCache.get('dttr_store.json')?.data || null;
+          if (!existingStore) {
+            try {
+              const { data: signed } = await supabase.storage
+                .from('face-photos')
+                .createSignedUrl('settings/dttr_store.json', 60);
+              if (signed?.signedUrl) {
+                const freshRes = await fetch(`${signed.signedUrl}&t=${Date.now()}`, { cache: 'no-store' });
+                if (freshRes.ok) {
+                  const parsed = await freshRes.json();
+                  if (parsed && typeof parsed === 'object') existingStore = parsed;
+                }
+              }
+            } catch { }
+          }
+          if (!existingStore) {
+            try {
+              const { data: dlBlob, error: dlErr } = await supabase.storage
+                .from('face-photos')
+                .download('settings/dttr_store.json');
+              if (!dlErr && dlBlob) {
+                const parsed = JSON.parse(await dlBlob.text());
+                if (parsed && typeof parsed === 'object') existingStore = parsed;
+              }
+            } catch { }
+          }
+          if (!existingStore || typeof existingStore !== 'object') {
+            existingStore = { monthlyDttrs: [], timeRecords: [] };
+          }
 
           // Merge monthlyDttrs by canonical employeeId_year_month key so single-record task sends never clobber other trainees
           const dttrMap = new Map();
@@ -997,8 +1035,57 @@ export default async function handler(req, res) {
             });
           };
 
+          const fmt12 = (t) => {
+            if (!t || typeof t !== 'string') return '';
+            const tr = t.trim();
+            if (!tr) return '';
+            if (/\b(AM|PM)\b/i.test(tr)) return tr.toUpperCase();
+            const p = tr.split(':').map((x) => parseInt(x, 10));
+            if (p.length < 2 || isNaN(p[0]) || isNaN(p[1])) return tr;
+            const ampm = p[0] >= 12 ? 'PM' : 'AM';
+            const hh = p[0] % 12 === 0 ? 12 : p[0] % 12;
+            return `${hh}:${String(p[1]).padStart(2, '0')} ${ampm}`;
+          };
+
           for (const r of Array.isArray(existingStore.monthlyDttrs) ? existingStore.monthlyDttrs : []) putDttr(r);
           for (const r of Array.isArray(body.monthlyDttrs) ? body.monthlyDttrs : []) putDttr(r);
+
+          // Also mirror any incoming body.timeRecords slots directly into dttrMap so monthlyDttrs never lags or gets overwritten
+          for (const tr of Array.isArray(body.timeRecords) ? body.timeRecords : []) {
+            const empId = tr?.employeeId || tr?.employee_id;
+            const cleanDate = String(tr?.date || '').split('T')[0].trim();
+            const parts = cleanDate.split('-').map((p) => parseInt(p, 10));
+            if (!empId || parts.length !== 3 || parts.some((n) => isNaN(n))) continue;
+            const [yNum, mNum, dNum] = parts;
+            const amIn12 = fmt12(tr.amArrival || tr.am_arrival);
+            const amOut12 = fmt12(tr.amDeparture || tr.am_departure);
+            const pmIn12 = fmt12(tr.pmArrival || tr.pm_arrival);
+            const pmOut12 = fmt12(tr.pmDeparture || tr.pm_departure);
+            const cleanTasks = String(tr.notes || '').replace(/\s*\[slots:.*?\]/g, '').trim();
+            const hrs = Number(tr.totalHours ?? tr.total_hours) || 0;
+            if (amIn12 || amOut12 || pmIn12 || pmOut12 || cleanTasks || hrs > 0) {
+              putDttr({
+                id: `${empId}_${yNum}_${mNum}`,
+                employeeId: empId,
+                year: yNum,
+                month: mNum,
+                customEntries: {
+                  [dNum]: {
+                    day: dNum,
+                    amArrival: amIn12,
+                    amDeparture: amOut12,
+                    pmArrival: pmIn12,
+                    pmDeparture: pmOut12,
+                    hours: hrs,
+                    tasks: cleanTasks,
+                  },
+                },
+                hteSignatureStatus: 'pending',
+                updatedAt: new Date().toISOString(),
+              });
+            }
+          }
+
           const monthlyDttrs = Array.from(dttrMap.values());
 
           // Merge timeRecords by employeeId_date key so single-day task sends merge cleanly in 1 roundtrip
@@ -1073,14 +1160,14 @@ export default async function handler(req, res) {
           const buffer = Buffer.from(jsonStr, 'utf8');
           let { error: upErr } = await supabase.storage.from('face-photos').upload('settings/dttr_store.json', buffer, {
             contentType: 'application/json',
-            cacheControl: '60',
+            cacheControl: '0',
             upsert: true,
           });
           if (upErr) {
             await new Promise((r) => setTimeout(r, 600));
             const retry = await supabase.storage.from('face-photos').upload('settings/dttr_store.json', buffer, {
               contentType: 'application/json',
-              cacheControl: '60',
+              cacheControl: '0',
               upsert: true,
             });
             upErr = retry.error;

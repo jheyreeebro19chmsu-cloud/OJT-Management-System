@@ -1900,9 +1900,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
               ? (currentUser?.role === 'employee' && currentUser.id
                   ? supabaseService.fetchTimeRecordsForEmployee(
                       currentUser.id,
-                      currentUser.employeeId ? [currentUser.employeeId] : []
+                      [currentUser.employeeId, currentUser.email].filter(Boolean) as string[],
+                      { force: true }
                     )
-                  : supabaseService.fetchTimeRecords()
+                  : supabaseService.fetchTimeRecords(true)
                 ).then((recs) => {
                   if (isMounted && recs && recs.length > 0) {
                     setTimeRecords((prev) => {

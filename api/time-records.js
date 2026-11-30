@@ -265,12 +265,23 @@ async function mirrorSavedRecordsToDttrStore(savedRecords) {
   try {
     let existingStore = { monthlyDttrs: [], timeRecords: [] };
     try {
-      const { data: dlBlob, error: dlErr } = await supabase.storage
+      const { data: signed } = await supabase.storage
         .from('face-photos')
-        .download('settings/dttr_store.json');
-      if (!dlErr && dlBlob) {
-        const parsed = JSON.parse(await dlBlob.text());
-        if (parsed && typeof parsed === 'object') existingStore = parsed;
+        .createSignedUrl('settings/dttr_store.json', 60);
+      if (signed?.signedUrl) {
+        const freshRes = await fetch(`${signed.signedUrl}&t=${Date.now()}`, { cache: 'no-store' });
+        if (freshRes.ok) {
+          const parsed = await freshRes.json();
+          if (parsed && typeof parsed === 'object') existingStore = parsed;
+        }
+      } else {
+        const { data: dlBlob, error: dlErr } = await supabase.storage
+          .from('face-photos')
+          .download('settings/dttr_store.json');
+        if (!dlErr && dlBlob) {
+          const parsed = JSON.parse(await dlBlob.text());
+          if (parsed && typeof parsed === 'object') existingStore = parsed;
+        }
       }
     } catch {}
 
@@ -387,7 +398,7 @@ async function mirrorSavedRecordsToDttrStore(savedRecords) {
     );
     await supabase.storage.from('face-photos').upload('settings/dttr_store.json', storeBuf, {
       contentType: 'application/json',
-      cacheControl: '60',
+      cacheControl: '0',
       upsert: true,
     });
   } catch (e) {
@@ -400,7 +411,8 @@ let _unfilteredTimeRecordsCache = { data: null, expiresAt: 0 };
 async function readPublicCdnDttrRecords(uniqueEmpIds = []) {
   try {
     const base = SUPABASE_URL.replace(/\/$/, '');
-    const res = await fetch(`${base}/storage/v1/object/public/face-photos/settings/dttr_store.json`, {
+    const res = await fetch(`${base}/storage/v1/object/public/face-photos/settings/dttr_store.json?t=${Date.now()}`, {
+      cache: 'no-store',
       headers: { Accept: 'application/json' },
     });
     if (!res.ok) return [];

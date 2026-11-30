@@ -198,7 +198,11 @@ function TraineeAvatar({
 }
 
 export function AdminReports() {
-  const { employees, timeRecords, evaluations, approveTimeRecord, disapproveTimeRecord, addTimeRecord, settings, currentUser } = useApp();
+  const { employees, timeRecords, evaluations, approveTimeRecord, disapproveTimeRecord, addTimeRecord, settings, currentUser, refreshData } = useApp();
+
+  useEffect(() => {
+    refreshData?.({ force: true } as any)?.catch?.(() => {});
+  }, []);
 
   const [searchParams, setSearchParams] = useSearchParams();
 

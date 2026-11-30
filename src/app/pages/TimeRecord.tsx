@@ -942,7 +942,7 @@ export function TimeRecord() {
 
         <div className="mt-3 flex items-center justify-between text-[11px] text-blue-100 bg-white/10 px-3 py-1.5 rounded-xl border border-white/10">
           <span>🕒 Official Hours: <strong>8:00 AM – 12:00 PM</strong> • <strong>1:00 PM – 5:00 PM</strong></span>
-          <span>🔄 Daily Reset: <strong>6:00 AM</strong></span>
+          <span>🔄 Synced Live to <strong>Official DTTR</strong></span>
         </div>
 
         {/* Shift End Alerts */}
@@ -1609,13 +1609,23 @@ export function TimeRecord() {
               </div>
             </div>
 
-            <button
-              onClick={() => navigate('/app')}
-              className="w-full py-3 bg-blue-700 text-white rounded-2xl font-semibold text-sm hover:bg-blue-800 transition-all flex items-center justify-center gap-2 shadow-sm"
-            >
-              <CheckCircle size={15} />
-              Done (Return to Dashboard)
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                onClick={() => navigate('/app/records?view=monthly_dttr')}
+                className="w-full py-3 bg-emerald-600 text-white rounded-2xl font-semibold text-sm hover:bg-emerald-700 transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+              >
+                <FileCheck size={15} />
+                View in Official DTTR
+              </button>
+
+              <button
+                onClick={() => navigate('/app')}
+                className="w-full py-3 bg-blue-700 text-white rounded-2xl font-semibold text-sm hover:bg-blue-800 transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+              >
+                <CheckCircle size={15} />
+                Return to Dashboard
+              </button>
+            </div>
 
             <button
               onClick={handleReset}

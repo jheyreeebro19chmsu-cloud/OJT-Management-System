@@ -469,6 +469,13 @@ export function broadcastLiveEvent(type: LiveSyncEventType, payload: any): void 
   ensureLiveSyncChannels();
   const message = { type, payload, senderId: LIVE_CLIENT_ID, ts: Date.now() };
 
+  // 0. Instant same-tab DOM event for live DTTR / Attendance views (<1ms)
+  if (type === 'task_updated' && payload) {
+    try {
+      window.dispatchEvent(new CustomEvent('ojt_live_dttr_updated', { detail: payload }));
+    } catch {}
+  }
+
   // 1. Instant same-browser cross-tab BroadcastChannel (<5ms)
   try {
     localTabChannel?.postMessage(message);
@@ -1651,16 +1658,16 @@ function safeMergeRecordHours(a?: number, b?: number): number {
   return Math.max(ha, hb);
 }
 
-export async function fetchTimeRecords(): Promise<TimeRecord[]> {
-  if (_allTimeRecordsCache.data && _allTimeRecordsCache.expiresAt > Date.now()) {
+export async function fetchTimeRecords(force = false): Promise<TimeRecord[]> {
+  if (!force && _allTimeRecordsCache.data && _allTimeRecordsCache.expiresAt > Date.now()) {
     return _allTimeRecordsCache.data;
   }
-  if (_allTimeRecordsCache.inflight) {
+  if (!force && _allTimeRecordsCache.inflight) {
     return _allTimeRecordsCache.inflight;
   }
 
   const run = (async (): Promise<TimeRecord[]> => {
-    const storagePromise = fetchDttrStoreFromStorage()
+    const storagePromise = fetchDttrStoreFromStorage(force)
       .then((s) => (Array.isArray(s.timeRecords) ? s.timeRecords : []))
       .catch(() => [] as TimeRecord[]);
 
@@ -1671,7 +1678,11 @@ export async function fetchTimeRecords(): Promise<TimeRecord[]> {
         try {
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), 5500);
-          const res = await fetch('/api/time-records', { signal: controller.signal });
+          const url = force ? `/api/time-records?_t=${Date.now()}` : '/api/time-records';
+          const res = await fetch(url, {
+            signal: controller.signal,
+            ...(force ? { cache: 'no-store' } : {}),
+          });
           clearTimeout(timer);
           if (res.status === 404) {
             apiNotMounted = true;
@@ -1763,7 +1774,8 @@ export async function fetchTimeRecords(): Promise<TimeRecord[]> {
 
 export async function fetchTimeRecordsForEmployee(
   employeeId: string,
-  altIds: string[] = []
+  altIds: string[] = [],
+  options?: { force?: boolean }
 ): Promise<TimeRecord[]> {
   const allIds = Array.from(
     new Set([employeeId, ...altIds].map((s) => (s || '').trim()).filter(Boolean))
@@ -1775,10 +1787,10 @@ export async function fetchTimeRecordsForEmployee(
     .sort()
     .join('|');
   const cachedEntry = _empTimeRecordsCache.get(cacheKey);
-  if (cachedEntry?.data && cachedEntry.expiresAt > Date.now()) {
+  if (!options?.force && cachedEntry?.data && cachedEntry.expiresAt > Date.now()) {
     return cachedEntry.data;
   }
-  if (cachedEntry?.inflight) {
+  if (!options?.force && cachedEntry?.inflight) {
     return cachedEntry.inflight;
   }
 
@@ -1786,7 +1798,7 @@ export async function fetchTimeRecordsForEmployee(
 
   const run = (async (): Promise<TimeRecord[]> => {
     // 1. Fetch from DTTR store in Supabase Storage CDN
-    const storagePromise = fetchDttrStoreFromStorage()
+    const storagePromise = fetchDttrStoreFromStorage(Boolean(options?.force))
       .then((s) => {
         const records = Array.isArray(s.timeRecords) ? s.timeRecords : [];
         return records.filter((r) => r?.employeeId && lowerSet.has(r.employeeId.toLowerCase()));
@@ -1800,8 +1812,12 @@ export async function fetchTimeRecordsForEmployee(
         try {
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), 5500);
-          const url = `/api/time-records?employeeIds=${encodeURIComponent(allIds.join(','))}&limit=500`;
-          const res = await fetch(url, { signal: controller.signal });
+          const bust = options?.force ? `&_t=${Date.now()}` : '';
+          const url = `/api/time-records?employeeIds=${encodeURIComponent(allIds.join(','))}&limit=500${bust}`;
+          const res = await fetch(url, {
+            signal: controller.signal,
+            ...(options?.force ? { cache: 'no-store' } : {}),
+          });
           clearTimeout(timer);
           if (res.status === 404) {
             apiNotMounted = true;
@@ -1988,7 +2004,11 @@ export async function createTimeRecord(record: Omit<TimeRecord, 'id'>): Promise<
         const saved = Array.isArray(resData?.records) ? resData.records[0] : (resData?.id ? resData : null);
         if (saved && (saved.id || saved.employee_id || saved.employeeId)) {
           const transformed = transformSupabaseTimeRecord(saved);
-          saveDttrStoreToStorage({ timeRecords: [transformed] }).catch(() => {});
+          _storesBootstrapCache = { data: null, expiresAt: 0 };
+          _dttrFetchCache = { data: null, expiresAt: 0, inflight: null };
+          _allTimeRecordsCache = { data: null, expiresAt: 0, inflight: null };
+          _empTimeRecordsCache.clear();
+          broadcastLiveEvent('task_updated', { timeRecords: [transformed] });
           return transformed;
         }
         // Server explicitly skipped record because employee_id could not be resolved to an existing UUID
@@ -2210,7 +2230,12 @@ export async function updateTimeRecord(id: string, updates: Partial<TimeRecord>)
         const resData = await apiRes.json().catch(() => null);
         const saved = Array.isArray(resData?.records) ? resData.records[0] : null;
         if (saved && (saved.id || saved.employee_id || saved.employeeId)) {
-          saveDttrStoreToStorage({ timeRecords: [transformSupabaseTimeRecord(saved)] }).catch(() => {});
+          const transformed = transformSupabaseTimeRecord(saved);
+          _storesBootstrapCache = { data: null, expiresAt: 0 };
+          _dttrFetchCache = { data: null, expiresAt: 0, inflight: null };
+          _allTimeRecordsCache = { data: null, expiresAt: 0, inflight: null };
+          _empTimeRecordsCache.clear();
+          broadcastLiveEvent('task_updated', { timeRecords: [transformed] });
           return true;
         }
       }
@@ -5428,41 +5453,27 @@ let _dttrFetchCache: {
   inflight: Promise<{ monthlyDttrs: MonthlyDttrRecord[]; timeRecords: TimeRecord[] }> | null;
 } = { data: null, expiresAt: 0, inflight: null };
 
-export async function fetchDttrStoreFromStorage(): Promise<{
+export async function fetchDttrStoreFromStorage(force = false): Promise<{
   monthlyDttrs: MonthlyDttrRecord[];
   timeRecords: TimeRecord[];
 }> {
-  if (_storesBootstrapCache.data?.dttr && _storesBootstrapCache.expiresAt > Date.now()) {
+  if (!force && _storesBootstrapCache.data?.dttr && _storesBootstrapCache.expiresAt > Date.now()) {
     return _storesBootstrapCache.data.dttr;
   }
-  if (_dttrFetchCache.data && _dttrFetchCache.expiresAt > Date.now()) {
+  if (!force && _dttrFetchCache.data && _dttrFetchCache.expiresAt > Date.now()) {
     return _dttrFetchCache.data;
   }
-  if (_dttrFetchCache.inflight) {
+  if (!force && _dttrFetchCache.inflight) {
     return _dttrFetchCache.inflight;
   }
 
   const p = (async (): Promise<{ monthlyDttrs: MonthlyDttrRecord[]; timeRecords: TimeRecord[] }> => {
     try {
-      const pubRes = await fetch(
-        'https://wooighmdckuoebsuegzz.supabase.co/storage/v1/object/public/face-photos/settings/dttr_store.json',
-        { signal: AbortSignal.timeout ? AbortSignal.timeout(4500) : undefined }
-      );
-      if (pubRes.ok) {
-        const data = await pubRes.json();
-        if (data && typeof data === 'object') {
-          const out = {
-            monthlyDttrs: Array.isArray(data.monthlyDttrs) ? mergeMonthlyDttrsList(data.monthlyDttrs) : [],
-            timeRecords: Array.isArray(data.timeRecords) ? data.timeRecords : [],
-          };
-          _dttrFetchCache = { data: out, expiresAt: Date.now() + 25000, inflight: null };
-          return out;
-        }
-      }
-    } catch {}
-
-    try {
-      const apiRes = await fetch('/api/documents?action=get-dttr');
+      const bust = force ? `&_t=${Date.now()}` : '';
+      const apiRes = await fetch(`/api/documents?action=get-dttr${bust}`, {
+        ...(force ? { cache: 'no-store' } : {}),
+        signal: AbortSignal.timeout ? AbortSignal.timeout(4500) : undefined,
+      });
       if (apiRes.ok) {
         const data = await apiRes.json();
         if (data && typeof data === 'object') {
@@ -5470,7 +5481,28 @@ export async function fetchDttrStoreFromStorage(): Promise<{
             monthlyDttrs: Array.isArray(data.monthlyDttrs) ? mergeMonthlyDttrsList(data.monthlyDttrs) : [],
             timeRecords: Array.isArray(data.timeRecords) ? data.timeRecords : [],
           };
-          _dttrFetchCache = { data: out, expiresAt: Date.now() + 25000, inflight: null };
+          _dttrFetchCache = { data: out, expiresAt: Date.now() + 4000, inflight: null };
+          return out;
+        }
+      }
+    } catch {}
+
+    try {
+      const pubUrl = force
+        ? `https://wooighmdckuoebsuegzz.supabase.co/storage/v1/object/public/face-photos/settings/dttr_store.json?t=${Date.now()}`
+        : 'https://wooighmdckuoebsuegzz.supabase.co/storage/v1/object/public/face-photos/settings/dttr_store.json';
+      const pubRes = await fetch(pubUrl, {
+        ...(force ? { cache: 'no-store' } : {}),
+        signal: AbortSignal.timeout ? AbortSignal.timeout(4500) : undefined,
+      });
+      if (pubRes.ok) {
+        const data = await pubRes.json();
+        if (data && typeof data === 'object') {
+          const out = {
+            monthlyDttrs: Array.isArray(data.monthlyDttrs) ? mergeMonthlyDttrsList(data.monthlyDttrs) : [],
+            timeRecords: Array.isArray(data.timeRecords) ? data.timeRecords : [],
+          };
+          _dttrFetchCache = { data: out, expiresAt: Date.now() + 4000, inflight: null };
           return out;
         }
       }

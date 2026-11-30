@@ -647,6 +647,7 @@ export function AdminEmployees() {
   }, [location.pathname, searchParams]);
 
   const [cloudTraineeDocsMap, setCloudTraineeDocsMap] = useState<Record<string, any>>({});
+  const docMutationVersionRef = React.useRef<Record<string, number>>({});
 
   // Proactively sync trainee uploaded documents from cloud store whenever Instructor views AdminEmployees / Documents Hub (zero DB writes!)
   useEffect(() => {
@@ -721,14 +722,17 @@ export function AdminEmployees() {
         }
       }
 
-      fetchAllTraineeDocumentsStore(true)
-        .then((storeMap) => {
-          if (storeMap && typeof storeMap === 'object') {
-            setCloudTraineeDocsMap(storeMap);
-          }
-        })
-        .catch(() => {});
-      refreshData?.({ force: true } as any)?.catch?.(() => {});
+      // Only hit network if event did not carry the full updated document state
+      if (!detail?.submittedDocuments && !detail?.documentItem && !detail?.removeDocKey) {
+        fetchAllTraineeDocumentsStore(true)
+          .then((storeMap) => {
+            if (storeMap && typeof storeMap === 'object') {
+              setCloudTraineeDocsMap(storeMap);
+            }
+          })
+          .catch(() => {});
+        refreshData?.({ force: true } as any)?.catch?.(() => {});
+      }
     };
 
     window.addEventListener('ojt_document_submitted', handleDocSubmitted);
@@ -1458,11 +1462,81 @@ export function AdminEmployees() {
 
   const totalFiltered = Object.values(filteredGroups).reduce((sum, items) => sum + items.length, 0);
 
+  const applyInstantDocApproval = (
+    emp: Employee,
+    updatedDocs: TraineeDocuments,
+    allPassed?: boolean,
+    finalDocStatus?: 'passed' | 'pending' | 'submitted' | 'partial' | 'incomplete',
+    singleDoc?: { docKey: string; status: 'passed' | 'pending'; documentItem: any }
+  ) => {
+    const nextVer = (docMutationVersionRef.current[emp.id] || 0) + 1;
+    docMutationVersionRef.current[emp.id] = nextVer;
+    if (emp.employeeId) {
+      docMutationVersionRef.current[emp.employeeId] = nextVer;
+    }
+
+    // 1. Update cloudTraineeDocsMap synchronously so enrichedEmployees & useEffect never revert the approval!
+    setCloudTraineeDocsMap((prevMap) => {
+      const nextMap = { ...prevMap };
+      const matchKey =
+        Object.keys(nextMap).find(
+          (k) =>
+            k === emp.id ||
+            (emp.employeeId && k === emp.employeeId) ||
+            nextMap[k]?.id === emp.id ||
+            (emp.employeeId && nextMap[k]?.employeeId === emp.employeeId)
+        ) || emp.id;
+      const prevEntry = nextMap[matchKey] || { id: emp.id, employeeId: emp.employeeId, email: emp.email, documents: {} };
+      nextMap[matchKey] = {
+        ...prevEntry,
+        id: emp.id,
+        employeeId: emp.employeeId,
+        email: emp.email,
+        documents: updatedDocs,
+        documentsPassed: allPassed !== undefined ? allPassed : prevEntry.documentsPassed,
+        documentsStatus: finalDocStatus || prevEntry.documentsStatus,
+        updatedAt: new Date().toISOString(),
+      };
+      return nextMap;
+    });
+
+    // 2. Immediately update open modal state (< 2ms, zero flicker)
+    setSelectedEmp((cur) =>
+      cur && (cur.id === emp.id || (emp.employeeId && cur.employeeId === emp.employeeId))
+        ? {
+            ...cur,
+            submittedDocuments: updatedDocs,
+            ...(allPassed !== undefined ? { documentsPassed: allPassed } : {}),
+            ...(finalDocStatus !== undefined ? { documentsStatus: finalDocStatus } : {}),
+          }
+        : cur
+    );
+
+    // 3. Defer heavy 278-employee localStorage serialization + cloud write off the click frame so paint is 0ms instant!
+    setTimeout(() => {
+      void updateEmployee(emp.id, {
+        submittedDocuments: updatedDocs,
+        ...(allPassed !== undefined ? { documentsPassed: allPassed } : {}),
+        ...(finalDocStatus !== undefined ? { documentsStatus: finalDocStatus } : {}),
+        _skipRemoteSync: true,
+      } as any);
+      saveDocumentPassStatus(emp.id, {
+        ...(singleDoc ? { docKey: singleDoc.docKey, status: singleDoc.status, documentItem: singleDoc.documentItem } : {}),
+        ...(allPassed !== undefined ? { allPassed } : {}),
+        ...(finalDocStatus !== undefined ? { documentsStatus: finalDocStatus } : {}),
+        submittedDocuments: updatedDocs,
+      }).catch(console.warn);
+    }, 0);
+  };
+
   const hydrateSelectedEmployeeDocs = (emp: Employee) => {
     const targetId = emp.id || emp.employeeId;
     if (!targetId) return;
+    const verAtStart = docMutationVersionRef.current[emp.id] || 0;
     fetchEmployeeDocuments(targetId, true)
       .then((res) => {
+        // Ignore stale response if Instructor already approved/toggled documents while fetch was in-flight!
+        if ((docMutationVersionRef.current[emp.id] || 0) !== verAtStart) return;
         if (!res || typeof res.documents !== 'object') return;
         const merged: TraineeDocuments = {};
         for (const [k, rawInc] of Object.entries(res.documents || {})) {
@@ -2312,18 +2386,8 @@ export function AdminEmployees() {
                                       }
                                     });
 
+                                    applyInstantDocApproval(emp, updatedDocs, willPass, willPass ? 'passed' : 'pending');
                                     toast.success(willPass ? 'All uploaded documents marked as PASSED' : 'Documents marked as PENDING');
-                                    void updateEmployee(emp.id, {
-                                      submittedDocuments: updatedDocs,
-                                      documentsPassed: willPass,
-                                      documentsStatus: willPass ? 'passed' : 'pending',
-                                      _skipRemoteSync: true,
-                                    } as any);
-                                    saveDocumentPassStatus(emp.id, {
-                                      allPassed: willPass,
-                                      documentsStatus: willPass ? 'passed' : 'pending',
-                                      submittedDocuments: updatedDocs,
-                                    }).catch(console.warn);
                                   }}
                                   className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-gray-700 hover:bg-emerald-50 hover:text-emerald-700 transition-colors cursor-pointer"
                                 >
@@ -5224,31 +5288,18 @@ export function AdminEmployees() {
                                             const allPassed = docKeys.every((k) => updatedDocs[k]?.status === 'passed');
                                             const anyPassed = docKeys.some((k) => updatedDocs[k]?.status === 'passed');
                                             const finalDocStatus = allPassed ? 'passed' : anyPassed ? 'partial' : 'pending';
-                                            setSelectedEmp({
-                                              ...selectedEmp,
-                                              submittedDocuments: updatedDocs,
-                                              documentsPassed: allPassed,
-                                              documentsStatus: finalDocStatus,
-                                            });
+                                            applyInstantDocApproval(
+                                              selectedEmp,
+                                              updatedDocs,
+                                              allPassed,
+                                              finalDocStatus,
+                                              { docKey: docItem.key, status: newDocStatus, documentItem: updatedDocs[docItem.key] }
+                                            );
                                             toast.success(
                                               newDocStatus === 'passed'
                                                 ? `${docItem.title} marked as PASSED`
                                                 : `${docItem.title} marked as PENDING`
                                             );
-                                            void updateEmployee(selectedEmp.id, {
-                                              submittedDocuments: updatedDocs,
-                                              documentsPassed: allPassed,
-                                              documentsStatus: finalDocStatus,
-                                              _skipRemoteSync: true,
-                                            } as any);
-                                            saveDocumentPassStatus(selectedEmp.id, {
-                                              docKey: docItem.key,
-                                              status: newDocStatus,
-                                              allPassed,
-                                              documentsStatus: finalDocStatus,
-                                              submittedDocuments: updatedDocs,
-                                              documentItem: updatedDocs[docItem.key],
-                                            }).catch(console.warn);
                                           }}
                                           className={`py-1.5 px-3.5 rounded-xl text-xs font-bold border transition-all cursor-pointer shadow-2xs ${
                                             isPassed
@@ -5441,32 +5492,21 @@ export function AdminEmployees() {
                                                 const anyPassed = docKeys.some((k) => updatedDocs[k]?.status === 'passed');
                                                 const finalDocStatus = allPassed ? 'passed' : anyPassed ? 'partial' : 'pending';
 
-                                                setSelectedEmp({
-                                                  ...selectedEmp,
-                                                  submittedDocuments: updatedDocs,
-                                                  documentsPassed: allPassed,
-                                                  documentsStatus: finalDocStatus,
-                                                });
-                                                void updateEmployee(selectedEmp.id, {
-                                                  submittedDocuments: updatedDocs,
-                                                  documentsPassed: allPassed,
-                                                  documentsStatus: finalDocStatus,
-                                                  _skipRemoteSync: true,
-                                                } as any);
-                                                saveDocumentPassStatus(selectedEmp.id, {
-                                                  docKey: cReq.id,
-                                                  status: newDocStatus,
+                                                applyInstantDocApproval(
+                                                  selectedEmp,
+                                                  updatedDocs,
                                                   allPassed,
-                                                  documentsStatus: finalDocStatus,
-                                                  submittedDocuments: updatedDocs,
-                                                  documentItem: updatedDocs[cReq.id],
-                                                }).catch(console.warn);
-                                                submitRequiredDocument(cReq.id, selectedEmp.id, {
-                                                  fileName: res.fileName || `${cReq.title}.pdf`,
-                                                  fileUrl: res.fileUrl || '',
-                                                  status: newDocStatus === 'passed' ? 'approved' : 'submitted',
-                                                  verificationStatus: newDocStatus === 'passed' ? 'passed' : 'pending',
-                                                });
+                                                  finalDocStatus,
+                                                  { docKey: cReq.id, status: newDocStatus, documentItem: updatedDocs[cReq.id] }
+                                                );
+                                                setTimeout(() => {
+                                                  submitRequiredDocument(cReq.id, selectedEmp.id, {
+                                                    fileName: res.fileName || `${cReq.title}.pdf`,
+                                                    fileUrl: res.fileUrl || '',
+                                                    status: newDocStatus === 'passed' ? 'approved' : 'submitted',
+                                                    verificationStatus: newDocStatus === 'passed' ? 'passed' : 'pending',
+                                                  });
+                                                }, 0);
                                                 toast.success(
                                                   newDocStatus === 'passed'
                                                     ? `${cReq.title} marked as PASSED`
@@ -5529,28 +5569,12 @@ export function AdminEmployees() {
                                           };
                                         });
 
-                                        setSelectedEmp({
-                                          ...selectedEmp,
-                                          submittedDocuments: updatedDocs,
-                                          documentsPassed: willPass,
-                                          documentsStatus: willPass ? 'passed' : 'pending',
-                                        });
+                                        applyInstantDocApproval(selectedEmp, updatedDocs, willPass, willPass ? 'passed' : 'pending');
                                         toast.success(
                                           willPass
                                             ? `All ${REQUIRED_TRAINEE_DOCUMENTS.length} required documents marked as PASSED!`
                                             : 'Documents marked as PENDING verification.'
                                         );
-                                        void updateEmployee(selectedEmp.id, {
-                                          submittedDocuments: updatedDocs,
-                                          documentsPassed: willPass,
-                                          documentsStatus: willPass ? 'passed' : 'pending',
-                                          _skipRemoteSync: true,
-                                        } as any);
-                                        saveDocumentPassStatus(selectedEmp.id, {
-                                          allPassed: willPass,
-                                          documentsStatus: willPass ? 'passed' : 'pending',
-                                          submittedDocuments: updatedDocs,
-                                        }).catch(console.warn);
                                       }}
                                       className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shadow-sm ${
                                         isCertified
@@ -6172,12 +6196,7 @@ export function AdminEmployees() {
                                     ? 'partial'
                                     : 'pending';
 
-                                  setSelectedEmp({
-                                    ...selectedEmp,
-                                    submittedDocuments: updatedDocs,
-                                    documentsPassed: allCompleteAndPassed,
-                                    documentsStatus: finalDocStatus,
-                                  });
+                                  applyInstantDocApproval(selectedEmp, updatedDocs, allCompleteAndPassed, finalDocStatus);
                                   if (willPass && missingCount > 0) {
                                     toast.info(
                                       `Approved ${uploadedTotal} uploaded document(s). ${selectedEmp.name} still needs to upload ${missingCount} missing document(s) before HTE deployment.`
@@ -6189,17 +6208,6 @@ export function AdminEmployees() {
                                         : `Documents marked as PENDING for ${selectedEmp.name}`
                                     );
                                   }
-                                  void updateEmployee(selectedEmp.id, {
-                                    submittedDocuments: updatedDocs,
-                                    documentsPassed: allCompleteAndPassed,
-                                    documentsStatus: finalDocStatus,
-                                    _skipRemoteSync: true,
-                                  } as any);
-                                  saveDocumentPassStatus(selectedEmp.id, {
-                                    allPassed: allCompleteAndPassed,
-                                    documentsStatus: finalDocStatus,
-                                    submittedDocuments: updatedDocs,
-                                  }).catch(console.warn);
                                 }}
                                 className={`px-4 py-2 rounded-xl text-xs font-bold transition-all shadow-sm shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                                   isFullyPassed
@@ -6520,31 +6528,18 @@ export function AdminEmployees() {
                                   const anyPassed = docKeys.some((k) => getTraineeDocItem(updatedDocs, k)?.status === 'passed');
                                   const finalDocStatus = allPassed ? 'passed' : anyPassed ? 'partial' : 'pending';
 
-                                  setSelectedEmp({
-                                    ...selectedEmp,
-                                    submittedDocuments: updatedDocs,
-                                    documentsPassed: allPassed,
-                                    documentsStatus: finalDocStatus,
-                                  });
+                                  applyInstantDocApproval(
+                                    selectedEmp,
+                                    updatedDocs,
+                                    allPassed,
+                                    finalDocStatus,
+                                    { docKey: docItem.key, status: newDocStatus, documentItem: updatedDocs[docItem.key] }
+                                  );
                                   toast.success(
                                     newDocStatus === 'passed'
                                       ? `${docItem.title} marked as PASSED`
                                       : `${docItem.title} marked as PENDING`
                                   );
-                                  void updateEmployee(selectedEmp.id, {
-                                    submittedDocuments: updatedDocs,
-                                    documentsPassed: allPassed,
-                                    documentsStatus: finalDocStatus,
-                                    _skipRemoteSync: true,
-                                  } as any);
-                                  saveDocumentPassStatus(selectedEmp.id, {
-                                    docKey: docItem.key,
-                                    status: newDocStatus,
-                                    allPassed,
-                                    documentsStatus: finalDocStatus,
-                                    submittedDocuments: updatedDocs,
-                                    documentItem: updatedDocs[docItem.key],
-                                  }).catch(console.warn);
                                 }}
                                 className={`py-1.5 px-3.5 rounded-xl text-xs font-bold border transition-all shadow-2xs ${
                                   !hasFile
@@ -6788,31 +6783,26 @@ export function AdminEmployees() {
                                         },
                                       };
 
-                                      setSelectedEmp({
-                                        ...selectedEmp,
-                                        submittedDocuments: updatedDocs as any,
-                                      });
+                                      applyInstantDocApproval(
+                                        selectedEmp,
+                                        updatedDocs as any,
+                                        undefined,
+                                        undefined,
+                                        { docKey: cReq.id, status: newDocStatus, documentItem: (updatedDocs as any)[cReq.id] }
+                                      );
+                                      setTimeout(() => {
+                                        submitRequiredDocument(cReq.id, selectedEmp.id, {
+                                          fileName: res.fileName || `${cReq.title}.pdf`,
+                                          fileUrl: res.fileUrl || '',
+                                          status: newDocStatus === 'passed' ? 'approved' : 'submitted',
+                                          verificationStatus: newDocStatus === 'passed' ? 'passed' : 'pending',
+                                        });
+                                      }, 0);
                                       toast.success(
                                         newDocStatus === 'passed'
                                           ? `${cReq.title} marked as PASSED`
                                           : `${cReq.title} marked as PENDING`
                                       );
-                                      void updateEmployee(selectedEmp.id, {
-                                        submittedDocuments: updatedDocs as any,
-                                        _skipRemoteSync: true,
-                                      } as any);
-                                      saveDocumentPassStatus(selectedEmp.id, {
-                                        docKey: cReq.id,
-                                        status: newDocStatus,
-                                        submittedDocuments: updatedDocs as any,
-                                        documentItem: (updatedDocs as any)[cReq.id],
-                                      }).catch(console.warn);
-                                      submitRequiredDocument(cReq.id, selectedEmp.id, {
-                                        fileName: res.fileName || `${cReq.title}.pdf`,
-                                        fileUrl: res.fileUrl || '',
-                                        status: newDocStatus === 'passed' ? 'approved' : 'submitted',
-                                        verificationStatus: newDocStatus === 'passed' ? 'passed' : 'pending',
-                                      });
                                     }}
                                     className={`py-1.5 px-3.5 rounded-xl text-xs font-bold border transition-all cursor-pointer shadow-2xs ${
                                       isPassed

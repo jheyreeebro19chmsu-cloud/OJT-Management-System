@@ -208,16 +208,12 @@ export function isGeolocationPositionError(err: unknown): err is any {
 }
 
 /**
- * Daily 6:00 AM Reset:
- * Any attendance session before 06:00 AM belongs to the prior day's cycle.
- * At 06:00 AM, the daily record resets for the new day.
+ * Official Civil Service Form 48 / CHMSU DTTR Calendar Date:
+ * Returns the exact local calendar date (YYYY-MM-DD, 12:00 AM – 11:59 PM)
+ * so every attendance punch lands directly on the matching Day row of the active Monthly DTTR.
  */
 export function getDTRSessionDate(date = new Date()): string {
-  const currentHour = date.getHours();
   const targetDate = new Date(date);
-  if (currentHour < 6) {
-    targetDate.setDate(targetDate.getDate() - 1);
-  }
   const y = targetDate.getFullYear();
   const m = String(targetDate.getMonth() + 1).padStart(2, '0');
   const d = String(targetDate.getDate()).padStart(2, '0');
@@ -252,6 +248,22 @@ export function parseTimeToMinutes(t?: string): number | null {
   return null;
 }
 
+function parseTimeToExactMinutes(t?: string): number | null {
+  if (!t) return null;
+  const trimmed = t.trim();
+  const match = trimmed.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+  if (match) {
+    let h = parseInt(match[1], 10);
+    const m = parseInt(match[2], 10);
+    const s = match[3] ? parseInt(match[3], 10) : 0;
+    const ampm = (match[4] || '').toUpperCase();
+    if (ampm === 'PM' && h !== 12) h += 12;
+    if (ampm === 'AM' && h === 12) h = 0;
+    return h * 60 + m + (Number.isFinite(s) ? s / 60 : 0);
+  }
+  return null;
+}
+
 export function calculate4SlotHours(
   amIn?: string,
   amOut?: string,
@@ -261,16 +273,16 @@ export function calculate4SlotHours(
   legacyOut?: string
 ): number {
   let minutes = 0;
-  const amInMin = parseTimeToMinutes(amIn);
-  const amOutMin = parseTimeToMinutes(amOut);
-  const pmInMin = parseTimeToMinutes(pmIn);
-  const pmOutMin = parseTimeToMinutes(pmOut);
+  const amInMin = parseTimeToExactMinutes(amIn);
+  const amOutMin = parseTimeToExactMinutes(amOut);
+  const pmInMin = parseTimeToExactMinutes(pmIn);
+  const pmOutMin = parseTimeToExactMinutes(pmOut);
 
   if (amInMin !== null && amOutMin !== null && amOutMin > amInMin) {
-    minutes += (amOutMin - amInMin);
+    minutes += amOutMin - amInMin;
   }
   if (pmInMin !== null && pmOutMin !== null && pmOutMin > pmInMin) {
-    minutes += (pmOutMin - pmInMin);
+    minutes += pmOutMin - pmInMin;
   }
 
   // Cross-noon fallback: Trainee only punched morning in and afternoon out
@@ -286,15 +298,19 @@ export function calculate4SlotHours(
     return calculateTotalHours(legacyIn, legacyOut);
   }
 
+  if (minutes > 0 && minutes < 0.6) {
+    return 0.01;
+  }
   return Math.round((minutes / 60) * 100) / 100;
 }
 
 export function calculateTotalHours(timeIn: string, timeOut: string): number {
-  const inTotal = parseTimeToMinutes(timeIn);
-  const outTotal = parseTimeToMinutes(timeOut);
+  const inTotal = parseTimeToExactMinutes(timeIn);
+  const outTotal = parseTimeToExactMinutes(timeOut);
   if (inTotal === null || outTotal === null) return 0;
   const diff = outTotal - inTotal;
   if (diff <= 0) return 0;
+  if (diff < 0.6) return 0.01;
   return parseFloat(Math.min(16, diff / 60).toFixed(2));
 }
 

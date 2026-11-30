@@ -101,22 +101,44 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
   });
 
   const selectedEmployee = useMemo(() => {
-    return (
-      employees.find((e) => e.id === selectedEmployeeId || e.employeeId === selectedEmployeeId) ||
-      traineeList[0] ||
-      null
+    const direct = employees.find(
+      (e) =>
+        (selectedEmployeeId && (e.id === selectedEmployeeId || e.employeeId === selectedEmployeeId)) ||
+        (viewerRole === 'employee' &&
+          currentUser &&
+          ((currentUser.id && e.id === currentUser.id) ||
+            (currentUser.employeeId && e.employeeId === currentUser.employeeId) ||
+            (currentUser.email && e.email && e.email.toLowerCase() === currentUser.email.toLowerCase())))
     );
-  }, [employees, selectedEmployeeId, traineeList]);
+    if (direct) return direct;
+    if (viewerRole === 'employee' && currentUser) {
+      return {
+        id: currentUser.id,
+        employeeId: currentUser.employeeId || currentUser.id,
+        name: currentUser.name,
+        email: currentUser.email,
+        department: (currentUser as any).department || 'College of Computer Studies',
+        position: currentUser.position || 'OJT Trainee',
+        companyName: currentUser.companyName,
+        course: (currentUser as any).course,
+        campus: (currentUser as any).campus,
+      } as Employee;
+    }
+    return traineeList[0] || null;
+  }, [employees, selectedEmployeeId, traineeList, viewerRole, currentUser]);
 
-  // Target-specific time records for the selected trainee intern across all connected databases
+  // Target-specific time records & cloud DTTR entries for the selected trainee intern across all connected databases
   const [extraEmployeeRecords, setExtraEmployeeRecords] = useState<TimeRecord[]>([]);
+  const [cloudMonthlyDttrs, setCloudMonthlyDttrs] = useState<MonthlyDttrRecord[]>([]);
   const [hasSyncedCloudDttr, setHasSyncedCloudDttr] = useState(false);
 
   useEffect(() => {
     if (defaultEmployeeId) {
       setSelectedEmployeeId(defaultEmployeeId);
+    } else if (viewerRole === 'employee' && selectedEmployee?.id && selectedEmployee.id !== selectedEmployeeId) {
+      setSelectedEmployeeId(selectedEmployee.id);
     }
-  }, [defaultEmployeeId]);
+  }, [defaultEmployeeId, viewerRole, selectedEmployee?.id]);
 
   useEffect(() => {
     const emp =
@@ -125,14 +147,50 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
     const lookupId = emp?.id || selectedEmployeeId || currentUser?.id || currentUser?.employeeId || '';
     if (!lookupId) return;
 
-    const altIds = [emp?.employeeId, emp?.email, currentUser?.employeeId, currentUser?.email].filter(Boolean) as string[];
+    const altIds = [
+      emp?.id,
+      emp?.employeeId,
+      emp?.email,
+      ...(viewerRole === 'employee' ? [currentUser?.id, currentUser?.employeeId, currentUser?.email] : []),
+    ].filter(Boolean) as string[];
     let mounted = true;
 
     const syncFromCloud = (isInitial = false) => {
       Promise.allSettled([
-        supabaseService.fetchTimeRecordsForEmployee(lookupId, altIds).then((records) => {
+        supabaseService.fetchTimeRecordsForEmployee(lookupId, altIds, { force: true }).then((records) => {
           if (mounted && Array.isArray(records) && records.length > 0) {
-            setExtraEmployeeRecords(records);
+            setExtraEmployeeRecords((prev) => {
+              const byKey = new Map<string, TimeRecord>();
+              prev.forEach((r) => byKey.set(`${String(r.employeeId || '').toLowerCase()}_${String(r.date || '').split('T')[0]}`, r));
+              records.forEach((r) => {
+                const k = `${String(r.employeeId || '').toLowerCase()}_${String(r.date || '').split('T')[0]}`;
+                byKey.set(k, { ...(byKey.get(k) || {}), ...r });
+              });
+              return Array.from(byKey.values());
+            });
+          }
+        }),
+        supabaseService.fetchDttrStoreFromStorage(true).then((dttrStore) => {
+          if (!mounted || !dttrStore) return;
+          if (Array.isArray(dttrStore.monthlyDttrs) && dttrStore.monthlyDttrs.length > 0) {
+            setCloudMonthlyDttrs(dttrStore.monthlyDttrs);
+          }
+          if (Array.isArray(dttrStore.timeRecords) && dttrStore.timeRecords.length > 0) {
+            const validLower = new Set([lookupId, ...altIds].map((id) => id.toLowerCase()));
+            const matched = dttrStore.timeRecords.filter(
+              (r) => r?.employeeId && validLower.has(String(r.employeeId).toLowerCase())
+            );
+            if (matched.length > 0) {
+              setExtraEmployeeRecords((prev) => {
+                const byKey = new Map<string, TimeRecord>();
+                prev.forEach((r) => byKey.set(`${String(r.employeeId || '').toLowerCase()}_${String(r.date || '').split('T')[0]}`, r));
+                matched.forEach((r) => {
+                  const k = `${String(r.employeeId || '').toLowerCase()}_${String(r.date || '').split('T')[0]}`;
+                  byKey.set(k, { ...(byKey.get(k) || {}), ...r });
+                });
+                return Array.from(byKey.values());
+              });
+            }
           }
         }),
         refreshData?.(isInitial ? ({ force: true } as any) : undefined),
@@ -150,25 +208,34 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
 
     const onLiveDttrUpdated = (ev: Event) => {
       const detail = (ev as CustomEvent)?.detail;
+      const validLower = new Set([lookupId, ...altIds].filter(Boolean).map((s) => s.toLowerCase()));
       const incomingTimeRecords: TimeRecord[] = Array.isArray(detail?.timeRecords) ? detail.timeRecords : [];
       if (incomingTimeRecords.length > 0 && mounted) {
-        const validIds = new Set([lookupId, ...altIds].filter(Boolean));
-        const relevant = incomingTimeRecords.filter((r) => validIds.has(r.employeeId));
+        const relevant = incomingTimeRecords.filter(
+          (r) => r?.employeeId && validLower.has(String(r.employeeId).toLowerCase())
+        );
         if (relevant.length > 0) {
           setExtraEmployeeRecords((prev) => {
             const byKey = new Map<string, TimeRecord>();
-            prev.forEach((r) => byKey.set(`${r.employeeId}_${r.date}`, r));
-            relevant.forEach((r) => byKey.set(`${r.employeeId}_${r.date}`, { ...(byKey.get(`${r.employeeId}_${r.date}`) || {}), ...r }));
+            prev.forEach((r) => byKey.set(`${String(r.employeeId || '').toLowerCase()}_${String(r.date || '').split('T')[0]}`, r));
+            relevant.forEach((r) => {
+              const k = `${String(r.employeeId || '').toLowerCase()}_${String(r.date || '').split('T')[0]}`;
+              byKey.set(k, { ...(byKey.get(k) || {}), ...r });
+            });
             return Array.from(byKey.values());
           });
         }
+      }
+      const incomingMonthly: MonthlyDttrRecord[] = Array.isArray(detail?.monthlyDttrs) ? detail.monthlyDttrs : [];
+      if (incomingMonthly.length > 0 && mounted) {
+        setCloudMonthlyDttrs((prev) => supabaseService.mergeMonthlyDttrsList(incomingMonthly, prev));
       }
     };
 
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     window.addEventListener('ojt_live_dttr_updated', onLiveDttrUpdated as EventListener);
-    const interval = setInterval(onFocusOrVisible, 240000);
+    const interval = setInterval(onFocusOrVisible, 30000);
 
     return () => {
       mounted = false;
@@ -200,11 +267,31 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
     return new Date(selectedYear, selectedMonth, 0).getDate();
   }, [selectedYear, selectedMonth]);
 
-  // Existing saved DTTR for this month
+  // Existing saved DTTR for this month (merged with live cloud DTTR store)
   const savedDttr = useMemo(() => {
     if (!selectedEmployee) return null;
-    return getMonthlyDttr(selectedEmployee.id, selectedYear, selectedMonth);
-  }, [getMonthlyDttr, selectedEmployee, selectedYear, selectedMonth]);
+    const contextDttr = getMonthlyDttr(selectedEmployee.id, selectedYear, selectedMonth);
+    const validIds = new Set(
+      [
+        selectedEmployee.id,
+        selectedEmployee.employeeId,
+        ...(viewerRole === 'employee' ? [currentUser?.id, currentUser?.employeeId] : []),
+      ]
+        .filter(Boolean)
+        .map((v) => String(v).toLowerCase())
+    );
+    const cloudHit = cloudMonthlyDttrs.find(
+      (m) =>
+        m &&
+        validIds.has(String(m.employeeId || '').toLowerCase()) &&
+        Number(m.year) === Number(selectedYear) &&
+        Number(m.month) === Number(selectedMonth)
+    );
+    if (!cloudHit) return contextDttr;
+    if (!contextDttr) return cloudHit;
+    const mergedList = supabaseService.mergeMonthlyDttrsList([cloudHit], [contextDttr]);
+    return mergedList[0] || contextDttr;
+  }, [getMonthlyDttr, selectedEmployee, selectedYear, selectedMonth, cloudMonthlyDttrs, viewerRole, currentUser]);
 
   // Trainee self-ownership verification: ONLY the trainee intern themselves can edit their DTTR tasks.
   // Instructors, Coordinators, Admins, and HTE Supervisors CANNOT edit trainee DTTR records.
@@ -334,8 +421,61 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
     if (selectedEmployee.email) {
       validIds.add(selectedEmployee.email.toLowerCase());
     }
+    if (viewerRole === 'employee' && currentUser) {
+      if (currentUser.id) {
+        validIds.add(currentUser.id);
+        validIds.add(currentUser.id.toLowerCase());
+      }
+      if (currentUser.employeeId) {
+        validIds.add(currentUser.employeeId);
+        validIds.add(currentUser.employeeId.toLowerCase());
+      }
+      if (currentUser.email) {
+        validIds.add(currentUser.email.toLowerCase());
+      }
+    }
 
-    const allCandidateRecords = [...timeRecords, ...extraEmployeeRecords];
+    // Instant same-browser punch backup fallback (0ms latency right after facial verification)
+    const localBackupRecords: TimeRecord[] = [];
+    if (typeof window !== 'undefined') {
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k || !k.startsWith('ojt_today_punch_')) continue;
+          const rest = k.slice('ojt_today_punch_'.length);
+          const dateIdx = rest.lastIndexOf('_');
+          if (dateIdx <= 0) continue;
+          const kEmpId = rest.slice(0, dateIdx);
+          const kDate = rest.slice(dateIdx + 1);
+          if (!kDate.startsWith(monthStr)) continue;
+          if (!validIds.has(kEmpId) && !validIds.has(kEmpId.toLowerCase())) continue;
+          const raw = localStorage.getItem(k);
+          if (!raw) continue;
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            localBackupRecords.push({
+              id: `local-backup-${kDate}`,
+              employeeId: selectedEmployee.id || kEmpId,
+              date: kDate,
+              amArrival: parsed.amArrival,
+              amDeparture: parsed.amDeparture,
+              pmArrival: parsed.pmArrival,
+              pmDeparture: parsed.pmDeparture,
+              timeIn: parsed.timeIn,
+              timeOut: parsed.timeOut,
+              totalHours: parsed.totalHours || 0,
+              status: parsed.status || 'present',
+              timeInGeofenced: Boolean(parsed.amArrivalGeofenced),
+              timeOutGeofenced: Boolean(parsed.pmDepartureGeofenced || parsed.amDepartureGeofenced),
+              timeInFaceVerified: Boolean(parsed.amArrivalFaceVerified || parsed.pmArrivalFaceVerified),
+              timeOutFaceVerified: Boolean(parsed.pmDepartureFaceVerified || parsed.amDepartureFaceVerified),
+            });
+          }
+        }
+      } catch {}
+    }
+
+    const allCandidateRecords = [...localBackupRecords, ...timeRecords, ...extraEmployeeRecords];
     const empRecords = allCandidateRecords.filter((r) => {
       const rEmp = (r.employeeId || '').trim();
       const isMatch = validIds.has(rEmp) || validIds.has(rEmp.toLowerCase());
@@ -418,7 +558,7 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
     });
 
     return map;
-  }, [timeRecords, extraEmployeeRecords, selectedEmployee, selectedYear, selectedMonth]);
+  }, [timeRecords, extraEmployeeRecords, selectedEmployee, selectedYear, selectedMonth, viewerRole, currentUser]);
 
   // Compute daily rows combining raw attendance + custom DTTR overrides
   const dailyRows = useMemo(() => {
@@ -573,7 +713,16 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
       }
       const finalTasks = (custom?.tasks && String(custom.tasks).trim()) || autoTasks || '';
 
-      if (hasAutoPunch || (autoRec && (autoRec.timeIn || autoRec.timeOut || autoRec.amArrival || autoRec.pmDeparture))) {
+      if (
+        hasAutoPunch ||
+        (autoRec &&
+          (autoRec.timeIn ||
+            autoRec.timeOut ||
+            autoRec.amArrival ||
+            autoRec.amDeparture ||
+            autoRec.pmArrival ||
+            autoRec.pmDeparture))
+      ) {
         rows.push({
           day,
           amArrival: finalAmIn,
@@ -630,7 +779,7 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
     const nextCustom: Record<number, MonthlyDttrDayEntry> = { ...currentCustom };
 
     dailyRows.forEach((row) => {
-      if (row.hours > 0 || row.amArrival || row.pmDeparture || row.tasks) {
+      if (row.hours > 0 || row.amArrival || row.amDeparture || row.pmArrival || row.pmDeparture || row.tasks) {
         const existing = nextCustom[row.day];
         // Snapshot mirrors the authoritative row exactly (no sticky stale punches from another device)
         const newAmIn = row.amArrival || '';
@@ -683,7 +832,9 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
 
   // Number of active rendered days
   const totalRenderedDays = useMemo(() => {
-    return dailyRows.filter((r) => r.hours > 0 || r.amArrival || r.pmDeparture).length;
+    return dailyRows.filter(
+      (r) => r.hours > 0 || Boolean(r.amArrival || r.amDeparture || r.pmArrival || r.pmDeparture)
+    ).length;
   }, [dailyRows]);
 
   // HTE Company and Supervisor details
@@ -1490,7 +1641,7 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
             <tbody>
               {dailyRows.map((r) => {
                 const isEven = r.day % 2 === 0;
-                const hasData = r.hours > 0 || r.amArrival || r.pmDeparture;
+                const hasData = r.hours > 0 || Boolean(r.amArrival || r.amDeparture || r.pmArrival || r.pmDeparture);
                 return (
                   <tr
                     key={r.day}

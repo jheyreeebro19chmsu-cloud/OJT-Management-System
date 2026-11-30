@@ -2432,7 +2432,7 @@ export function Dashboard() {
 
         <div className="mt-3 flex items-center justify-between text-[11px] text-white/80 bg-white/10 px-3 py-1.5 rounded-xl border border-white/10">
           <span>🕒 Official Hours: <strong>8:00 AM – 12:00 PM</strong> • <strong>1:00 PM – 5:00 PM</strong></span>
-          <span>🔄 Resets daily at 6:00 AM</span>
+          <span>🔄 Synced live to Official DTTR</span>
         </div>
 
         {todayRecord?.totalHours !== undefined && todayRecord.totalHours > 0 && (

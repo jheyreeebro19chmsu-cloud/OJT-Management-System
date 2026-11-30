@@ -44,8 +44,12 @@ function RecordAvatar({ photo, name }: { photo?: string; name: string }) {
 }
 
 export function HTERecords() {
-  const { timeRecords, employees, approveTimeRecord, disapproveTimeRecord, currentUser, getCurrentEmployee } = useApp();
+  const { timeRecords, employees, approveTimeRecord, disapproveTimeRecord, currentUser, getCurrentEmployee, refreshData } = useApp();
   const currentEmp = getCurrentEmployee();
+
+  React.useEffect(() => {
+    refreshData?.({ force: true } as any)?.catch?.(() => {});
+  }, []);
   const [searchParams, setSearchParams] = useSearchParams();
   const [viewMode, setViewModeState] = useState<'daily' | 'monthly_dttr'>(() => {
     const fromUrl = searchParams.get('view');
