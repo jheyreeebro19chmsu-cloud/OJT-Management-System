@@ -72,6 +72,20 @@ async function resolveToUuid(empId) {
   return raw;
 }
 
+function parseTimeToExactMinutes(t) {
+  if (!t || typeof t !== 'string') return null;
+  const trimmed = t.trim();
+  const match = trimmed.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+  if (!match) return null;
+  let h = parseInt(match[1], 10);
+  const m = parseInt(match[2], 10);
+  const s = match[3] ? parseInt(match[3], 10) : 0;
+  const ampm = (match[4] || '').toUpperCase();
+  if (ampm === 'PM' && h !== 12) h += 12;
+  if (ampm === 'AM' && h === 12) h = 0;
+  return h * 60 + m + (Number.isFinite(s) ? s / 60 : 0);
+}
+
 function parseTimeToMinutes(t) {
   if (!t || typeof t !== 'string') return null;
   t = t.trim();
@@ -145,22 +159,45 @@ function enrichRecordWithSlots(row) {
     if (!pmArrival) pmArrival = '13:00:00';
   }
 
-  // Recompute realistic hours from slots when stored total_hours is missing or corrupted (> 16h from negative overnight wrap)
+  // Recompute realistic hours from AM [8:00-12:00] & PM [13:00-17:00] slots (deducting late arrivals, max 8 hrs/day)
   const rawStoredHours = row.total_hours != null ? Number(row.total_hours) : (row.totalHours != null ? Number(row.totalHours) : 0);
   let computedMinutes = 0;
-  const amOutM = parseTimeToMinutes(amDeparture);
-  const pmInM = parseTimeToMinutes(pmArrival);
-  if (amInMins !== null && amOutM !== null && amOutM > amInMins) {
-    computedMinutes += amOutM - amInMins;
+  let subMinuteTest = false;
+  const amInExact = parseTimeToExactMinutes(amArrival);
+  const amOutExact = parseTimeToExactMinutes(amDeparture);
+  const pmInExact = parseTimeToExactMinutes(pmArrival);
+  const pmOutExact = parseTimeToExactMinutes(pmDeparture);
+  if (amInExact !== null && amOutExact !== null && amOutExact > amInExact) {
+    const rawAm = amOutExact - amInExact;
+    if (rawAm > 0 && rawAm < 0.6) subMinuteTest = true;
+    if (pmInExact === null && pmOutExact === null && amInExact < 12 * 60 && amOutExact > 13 * 60) {
+      computedMinutes +=
+        Math.max(0, Math.min(amOutExact, 12 * 60) - Math.max(amInExact, 8 * 60)) +
+        Math.max(0, Math.min(amOutExact, 17 * 60) - Math.max(amInExact, 13 * 60));
+    } else if (amOutExact > 8 * 60 && amInExact < 12 * 60) {
+      computedMinutes += Math.max(0, Math.min(amOutExact, 12 * 60) - Math.max(amInExact, 8 * 60));
+    } else if (amOutExact <= 8 * 60) {
+      computedMinutes += Math.min(240, rawAm);
+    }
   }
-  if (pmInM !== null && pmOutMins !== null && pmOutMins > pmInM) {
-    computedMinutes += pmOutMins - pmInM;
+  if (pmInExact !== null && pmOutExact !== null && pmOutExact > pmInExact) {
+    const rawPm = pmOutExact - pmInExact;
+    if (rawPm > 0 && rawPm < 0.6) subMinuteTest = true;
+    if (pmOutExact > 13 * 60 && pmInExact < 17 * 60) {
+      computedMinutes += Math.max(0, Math.min(pmOutExact, 17 * 60) - Math.max(pmInExact, 13 * 60));
+    } else if (pmInExact >= 17 * 60 && computedMinutes === 0 && amInExact === null) {
+      computedMinutes += Math.min(240, rawPm);
+    }
   }
-  const slotHours = Math.round((computedMinutes / 60) * 100) / 100;
-  const resolvedTotalHours =
-    rawStoredHours > 16 || (slotHours > 0 && rawStoredHours === 0)
-      ? slotHours
-      : Math.max(rawStoredHours, slotHours);
+  const hasCompletedPair =
+    (amInExact !== null && amOutExact !== null && amOutExact > amInExact) ||
+    (pmInExact !== null && pmOutExact !== null && pmOutExact > pmInExact);
+  const slotHours =
+    (computedMinutes > 0 && computedMinutes < 0.6) || (computedMinutes === 0 && subMinuteTest)
+      ? 0.01
+      : Math.min(8, Math.round((computedMinutes / 60) * 100) / 100);
+  const safeStoredHours = rawStoredHours > 16 || rawStoredHours < 0 ? 0 : Math.min(8, Math.round(rawStoredHours * 100) / 100);
+  const resolvedTotalHours = hasCompletedPair ? slotHours : safeStoredHours;
 
   return {
     ...row,
@@ -234,7 +271,13 @@ function transformToDbPayload(r) {
     date: cleanDate,
     time_in: r.time_in ?? r.timeIn ?? r.amArrival ?? r.pmArrival ?? null,
     time_out: r.time_out ?? r.timeOut ?? r.pmDeparture ?? r.amDeparture ?? null,
-    total_hours: r.total_hours != null ? Number(r.total_hours) : (r.totalHours != null ? Number(r.totalHours) : 0),
+    total_hours: Math.min(
+      8,
+      Math.max(
+        0,
+        r.total_hours != null ? Number(r.total_hours) : (r.totalHours != null ? Number(r.totalHours) : 0)
+      )
+    ),
     status: r.status || 'present',
     notes: encodedNotes || r.notes || null,
     amArrival: r.amArrival || r.am_arrival,

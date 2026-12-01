@@ -27,7 +27,7 @@ const navItems = [
 ];
 
 export function EmployeeLayout() {
-  const { currentUser, logout, getCurrentEmployee, settings, evaluations, getActiveAnnouncements, announcements, timeRecords } = useApp();
+  const { currentUser, logout, getCurrentEmployee, getEmployeeRecords, settings, evaluations, getActiveAnnouncements, announcements, timeRecords, monthlyDttrs } = useApp();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -58,11 +58,12 @@ export function EmployeeLayout() {
 
   const traineeRecords = useMemo(() => {
     if (!employee) return [];
-    return (timeRecords || []).filter((r) => r.employeeId === employee.id || r.employeeId === employee.employeeId);
-  }, [timeRecords, employee]);
+    return getEmployeeRecords(employee.id || employee.employeeId || '');
+  }, [getEmployeeRecords, employee, timeRecords, monthlyDttrs]);
 
   const todayRecord = useMemo(() => {
-    const todayStr = new Date().toISOString().split('T')[0];
+    const d = new Date();
+    const todayStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     return traineeRecords.find((r) => r.date === todayStr) || null;
   }, [traineeRecords]);
 

@@ -18,9 +18,12 @@ import {
   Lock,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { useApp } from '../store/AppContext';
 import { Employee, TimeRecord, MonthlyDttrRecord, MonthlyDttrDayEntry } from '../types';
 import * as supabaseService from '../services/supabaseService';
+import { calculate4SlotHours, MAX_DAILY_OJT_HOURS } from '../utils/geo';
+import { consolidateTraineeAttendance } from '../utils/ojtAttendanceSummary';
 import { TraineeSearchDropdown } from './TraineeSearchDropdown';
 
 interface MonthlyDTTRViewProps {
@@ -30,6 +33,12 @@ interface MonthlyDTTRViewProps {
   viewerRole?: 'admin' | 'hte' | 'employee';
   /** If true, locks trainee selection to defaultEmployeeId */
   readOnlyTrainee?: boolean;
+  /** Optional controlled month (1-12) synced with parent Records page */
+  externalMonth?: number;
+  /** Optional controlled year synced with parent Records page */
+  externalYear?: number;
+  /** Optional callback when user changes month/year inside DTTR */
+  onMonthYearChange?: (month: number, year: number) => void;
 }
 
 const MONTH_NAMES = [
@@ -41,23 +50,49 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
   defaultEmployeeId,
   viewerRole = 'admin',
   readOnlyTrainee = false,
+  externalMonth,
+  externalYear,
+  onMonthYearChange,
 }) => {
   const {
     employees,
     timeRecords,
+    monthlyDttrs,
+    settings,
     currentUser,
     hostSupervisors,
     getMonthlyDttr,
     saveMonthlyDttr,
     signMonthlyDttr,
-    addTimeRecord,
     updateTimeRecord,
     refreshData,
   } = useApp();
 
   const now = new Date();
-  const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear());
-  const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth() + 1); // 1-12
+  const [selectedYear, setSelectedYearState] = useState<number>(externalYear || now.getFullYear());
+  const [selectedMonth, setSelectedMonthState] = useState<number>(externalMonth || now.getMonth() + 1); // 1-12
+
+  useEffect(() => {
+    if (typeof externalYear === 'number' && externalYear !== selectedYear) {
+      setSelectedYearState(externalYear);
+    }
+  }, [externalYear]);
+
+  useEffect(() => {
+    if (typeof externalMonth === 'number' && externalMonth >= 1 && externalMonth <= 12 && externalMonth !== selectedMonth) {
+      setSelectedMonthState(externalMonth);
+    }
+  }, [externalMonth]);
+
+  const setSelectedMonth = (nextMonth: number) => {
+    setSelectedMonthState(nextMonth);
+    onMonthYearChange?.(nextMonth, selectedYear);
+  };
+
+  const setSelectedYear = (nextYear: number) => {
+    setSelectedYearState(nextYear);
+    onMonthYearChange?.(selectedMonth, nextYear);
+  };
 
   // Available trainees
   const traineeList = useMemo(() => {
@@ -233,16 +268,44 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
     };
 
     window.addEventListener('focus', onFocusOrVisible);
+    window.addEventListener('storage', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     window.addEventListener('ojt_live_dttr_updated', onLiveDttrUpdated as EventListener);
-    const interval = setInterval(onFocusOrVisible, 30000);
+    const interval = setInterval(onFocusOrVisible, 12000);
+
+    let realtimeChannel: any = null;
+    if (isSupabaseConfigured()) {
+      try {
+        const validLower = new Set([lookupId, ...altIds].filter(Boolean).map((s) => s.toLowerCase()));
+        realtimeChannel = supabase
+          .channel(`dttr-live-${lookupId}`)
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'time_records' },
+            (payload: any) => {
+              const row = payload?.new || payload?.old;
+              const rowEmp = String(row?.employee_id || row?.employeeId || '').toLowerCase();
+              if (!rowEmp || validLower.has(rowEmp)) {
+                syncFromCloud(false);
+              }
+            }
+          )
+          .subscribe();
+      } catch {}
+    }
 
     return () => {
       mounted = false;
       window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('storage', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       window.removeEventListener('ojt_live_dttr_updated', onLiveDttrUpdated as EventListener);
       clearInterval(interval);
+      if (realtimeChannel) {
+        try {
+          supabase.removeChannel(realtimeChannel);
+        } catch {}
+      }
     };
   }, [selectedEmployeeId, selectedEmployee?.id]);
 
@@ -369,30 +432,19 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
     return null;
   };
 
-  // Helper: compute hours from AM/PM time slots (subtract 1hr lunch break for full-day entries)
+  // Helper: compute hours from AM/PM time slots (strict max 8 rendered hours/day, deducting late arrivals)
   const computeHoursFromTimes = (entry: MonthlyDttrDayEntry): number => {
-    let total = 0;
-    const amIn = parseTimeToMinutes(entry.amArrival || '');
-    const amOut = parseTimeToMinutes(entry.amDeparture || '');
-    const pmIn = parseTimeToMinutes(entry.pmArrival || '');
-    const pmOut = parseTimeToMinutes(entry.pmDeparture || '');
-    if (amIn !== null && amOut !== null && amOut > amIn) {
-      total += (amOut - amIn) / 60;
-    }
-    if (pmIn !== null && pmOut !== null && pmOut > pmIn) {
-      total += (pmOut - pmIn) / 60;
-    }
-    // Fallback: If only arrival and departure are recorded across the day
-    if (total === 0) {
-      const start = amIn ?? pmIn;
-      const end = pmOut ?? amOut;
-      if (start !== null && end !== null && end > start) {
-        const rawHours = (end - start) / 60;
-        // Subtract 1-hour standard lunch break if duration spans 5 hours or more
-        total = rawHours >= 5 ? rawHours - 1 : rawHours;
-      }
-    }
-    return Math.round(total * 100) / 100; // round to 2 decimal places e.g. 7.75, 8.5, 8
+    const slotHrs = calculate4SlotHours(
+      entry.amArrival || undefined,
+      entry.amDeparture || undefined,
+      entry.pmArrival || undefined,
+      entry.pmDeparture || undefined,
+      undefined,
+      undefined,
+      settings?.workStartTime,
+      settings?.workEndTime
+    );
+    return Math.min(MAX_DAILY_OJT_HOURS, slotHrs);
   };
 
   const formatHoursDisplay = (hours: number): string => {
@@ -601,7 +653,7 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
       let autoTasks = '';
 
       if (autoRec) {
-        autoHours = autoRec.totalHours || 0;
+        autoHours = Math.min(MAX_DAILY_OJT_HOURS, Math.max(0, autoRec.totalHours || 0));
         autoTasks = (autoRec.notes || '').replace(/\s*\[slots:.*?\]/g, '').trim();
 
         const format12Str = (t?: string) => {
@@ -712,18 +764,31 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
       const finalPmIn = autoPmIn || custom?.pmArrival?.trim() || '';
       const finalPmOut = autoPmOut || cleanCustomPmOut || '';
 
-      // Compute hours automatically if missing
-      let finalHours = autoHours > 0 ? autoHours : (typeof custom?.hours === 'number' && custom.hours > 0 ? custom.hours : 0);
-      if (finalHours <= 0 && (finalAmIn || finalPmOut || finalAmOut || finalPmIn)) {
-        finalHours = computeHoursFromTimes({
-          day,
-          amArrival: finalAmIn,
-          amDeparture: finalAmOut,
-          pmArrival: finalPmIn,
-          pmDeparture: finalPmOut,
-          hours: 0,
-        });
-      }
+      // Compute hours automatically from Time In / Time Out slots (with late deductions applied) and strictly cap at 8 hours/day
+      const hasCompletedRowPair = Boolean(
+        (finalAmIn && finalAmOut) || (finalPmIn && finalPmOut) || (finalAmIn && finalPmOut)
+      );
+      const recomputedSlotHours =
+        finalAmIn || finalAmOut || finalPmIn || finalPmOut
+          ? computeHoursFromTimes({
+              day,
+              amArrival: finalAmIn,
+              amDeparture: finalAmOut,
+              pmArrival: finalPmIn,
+              pmDeparture: finalPmOut,
+              hours: 0,
+            })
+          : 0;
+      const storedFallbackHours =
+        autoHours > 0
+          ? autoHours
+          : typeof custom?.hours === 'number' && custom.hours > 0
+            ? custom.hours
+            : 0;
+      const finalHours = Math.min(
+        MAX_DAILY_OJT_HOURS,
+        hasCompletedRowPair || recomputedSlotHours > 0 ? recomputedSlotHours : storedFallbackHours
+      );
       const finalTasks = (custom?.tasks && String(custom.tasks).trim()) || autoTasks || '';
 
       if (
@@ -776,9 +841,65 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
 
   // Automatic total hours for the month (accurate sum with 2 decimal precision)
   const totalMonthlyHours = useMemo(() => {
-    const rawSum = dailyRows.reduce((sum, r) => sum + (Number(r.hours) || 0), 0);
+    const rawSum = dailyRows.reduce(
+      (sum, r) => sum + Math.min(MAX_DAILY_OJT_HOURS, Math.max(0, Number(r.hours) || 0)),
+      0
+    );
     return Math.round(rawSum * 100) / 100;
   }, [dailyRows]);
+
+  // Consolidated multi-month OJT progress across ALL months (e.g. November + December) while preserving separate monthly DTTR records
+  const consolidatedAllMonths = useMemo(() => {
+    if (!selectedEmployee) {
+      return {
+        records: [],
+        cumulativeHours: totalMonthlyHours,
+        totalRenderedDays: 0,
+        presentCount: 0,
+        lateCount: 0,
+        offsiteCount: 0,
+        monthlySummaries: [],
+      };
+    }
+    const mergedMonthly = supabaseService.mergeMonthlyDttrsList(
+      cloudMonthlyDttrs,
+      monthlyDttrs || []
+    );
+    const ids = [
+      selectedEmployee.id,
+      selectedEmployee.employeeId,
+      selectedEmployee.email,
+      ...(viewerRole === 'employee'
+        ? [currentUser?.id, currentUser?.employeeId, currentUser?.email]
+        : []),
+    ];
+    return consolidateTraineeAttendance({
+      timeRecords: [...(timeRecords || []), ...extraEmployeeRecords],
+      monthlyDttrs: mergedMonthly,
+      employeeIds: ids,
+      workStartTime: settings?.workStartTime,
+      workEndTime: settings?.workEndTime,
+      lateThresholdMinutes: settings?.lateThresholdMinutes,
+      includeLocalBackups: viewerRole === 'employee',
+    });
+  }, [
+    selectedEmployee,
+    cloudMonthlyDttrs,
+    monthlyDttrs,
+    timeRecords,
+    extraEmployeeRecords,
+    viewerRole,
+    currentUser,
+    settings?.workStartTime,
+    settings?.workEndTime,
+    settings?.lateThresholdMinutes,
+    totalMonthlyHours,
+  ]);
+
+  const currentMonthSummary = useMemo(() => {
+    const key = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
+    return consolidatedAllMonths.monthlySummaries.find((m) => m.monthKey === key);
+  }, [consolidatedAllMonths.monthlySummaries, selectedYear, selectedMonth]);
 
   // Auto-snapshot trainee attendance punches, computed hours, and tasks into MonthlyDttrRecord
   // This guarantees that Instructor, Coordinator, and HTE accounts always see identical calculated hours, AM/PM punches, and tasks
@@ -919,24 +1040,14 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
     try {
       const autoRec = monthTimeRecordsMap.get(day);
 
-      // 1. Sync task text to system time_records notes if attendance record exists, or create a record for this day
+      // 1. Sync task text to system time_records notes ONLY if an attendance record already exists for this day
+      // (Never create a fake present/off-site TimeRecord without actual punches)
       const dateStr = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      if (autoRec) {
+      if (autoRec && !autoRec.id.startsWith('local-') && !autoRec.id.startsWith('dttr-')) {
         updateTimeRecord(autoRec.id, {
           notes: taskText,
           employeeId: selectedEmployee.id,
           date: dateStr,
-        });
-      } else {
-        addTimeRecord({
-          employeeId: selectedEmployee.id,
-          date: dateStr,
-          status: 'present',
-          notes: taskText,
-          timeInGeofenced: false,
-          timeOutGeofenced: false,
-          timeInFaceVerified: false,
-          timeOutFaceVerified: false,
         });
       }
 
@@ -1034,22 +1145,11 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
         const autoRec = monthTimeRecordsMap.get(day);
         const dateStr = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 
-        if (autoRec) {
+        if (autoRec && !autoRec.id.startsWith('local-') && !autoRec.id.startsWith('dttr-')) {
           updateTimeRecord(autoRec.id, {
             notes: taskText,
             employeeId: selectedEmployee.id,
             date: dateStr,
-          });
-        } else {
-          addTimeRecord({
-            employeeId: selectedEmployee.id,
-            date: dateStr,
-            status: 'present',
-            notes: taskText,
-            timeInGeofenced: false,
-            timeOutGeofenced: false,
-            timeInFaceVerified: false,
-            timeOutFaceVerified: false,
           });
         }
 
@@ -1136,22 +1236,11 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
         const autoRec = monthTimeRecordsMap.get(day);
         const dateStr = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 
-        if (autoRec) {
+        if (autoRec && !autoRec.id.startsWith('local-') && !autoRec.id.startsWith('dttr-')) {
           updateTimeRecord(autoRec.id, {
             notes: taskText,
             employeeId: selectedEmployee.id,
             date: dateStr,
-          });
-        } else {
-          addTimeRecord({
-            employeeId: selectedEmployee.id,
-            date: dateStr,
-            status: 'present',
-            notes: taskText,
-            timeInGeofenced: false,
-            timeOutGeofenced: false,
-            timeInFaceVerified: false,
-            timeOutFaceVerified: false,
           });
         }
 
@@ -1460,15 +1549,39 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
           </div>
         </div>
 
-        {/* Quick Stats Banner */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+        {/* Quick Stats Banner (Separate Monthly Record + Consolidated All-Months OJT Total) */}
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2">
           <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3">
-            <span className="text-[10px] uppercase font-bold text-slate-500">Rendered Days</span>
-            <p className="text-lg font-black text-slate-800">{totalRenderedDays} days</p>
+            <span className="text-[10px] uppercase font-bold text-slate-500">
+              Rendered Days ({MONTH_NAMES[selectedMonth - 1]?.slice(0, 3)})
+            </span>
+            <p className="text-lg font-black text-slate-800">
+              {totalRenderedDays} day{totalRenderedDays === 1 ? '' : 's'}
+            </p>
+            <p className="text-[10px] font-semibold text-slate-500 mt-0.5">
+              {currentMonthSummary?.presentCount ?? 0} Present • {currentMonthSummary?.lateCount ?? 0} Late
+            </p>
           </div>
           <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3">
-            <span className="text-[10px] uppercase font-bold text-emerald-700">Automatic Monthly Hours</span>
+            <span className="text-[10px] uppercase font-bold text-emerald-700">
+              Automatic Monthly Hours
+            </span>
             <p className="text-lg font-black text-emerald-800">{formatHoursDisplay(totalMonthlyHours)} hrs</p>
+            <p className="text-[10px] font-semibold text-emerald-600 mt-0.5">
+              Max {MAX_DAILY_OJT_HOURS} hrs/day • {MONTH_NAMES[selectedMonth - 1]}
+            </p>
+          </div>
+          <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-3">
+            <span className="text-[10px] uppercase font-bold text-indigo-700">
+              Consolidated OJT Total
+            </span>
+            <p className="text-lg font-black text-indigo-900">
+              {formatHoursDisplay(Math.max(totalMonthlyHours, consolidatedAllMonths.cumulativeHours))} hrs
+            </p>
+            <p className="text-[10px] font-semibold text-indigo-600 mt-0.5">
+              {consolidatedAllMonths.totalRenderedDays || totalRenderedDays} total day
+              {(consolidatedAllMonths.totalRenderedDays || totalRenderedDays) === 1 ? '' : 's'} across all months
+            </p>
           </div>
           <div className="bg-blue-50 border border-blue-200 rounded-2xl p-3">
             <span className="text-[10px] uppercase font-bold text-blue-700">HTE Partner</span>
@@ -1476,13 +1589,47 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
               {companyName}
             </p>
           </div>
-          <div className={`border rounded-2xl p-3 ${isSignedByHte ? 'bg-emerald-50 border-emerald-200' : 'bg-amber-50 border-amber-200'}`}>
+          <div className={`col-span-2 sm:col-span-1 border rounded-2xl p-3 ${isSignedByHte ? 'bg-emerald-50 border-emerald-200' : 'bg-amber-50 border-amber-200'}`}>
             <span className="text-[10px] uppercase font-bold text-slate-600">Supervisor Endorsement</span>
             <p className="text-xs font-bold truncate text-slate-900">
               {isSignedByHte ? savedDttr?.hteSupervisorName : 'Pending Signature'}
             </p>
           </div>
         </div>
+
+        {/* Multi-Month Quick Switcher (Preserves Separate Monthly Records while Consolidating Grand Total) */}
+        {consolidatedAllMonths.monthlySummaries.length > 0 && (
+          <div className="flex items-center gap-2 flex-wrap px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs">
+            <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+              Monthly OJT Breakdown:
+            </span>
+            {consolidatedAllMonths.monthlySummaries.map((m) => {
+              const isCurrent = m.year === selectedYear && m.month === selectedMonth;
+              return (
+                <button
+                  key={m.monthKey}
+                  type="button"
+                  onClick={() => {
+                    setSelectedYearState(m.year);
+                    setSelectedMonthState(m.month);
+                    onMonthYearChange?.(m.month, m.year);
+                  }}
+                  className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer border ${
+                    isCurrent
+                      ? 'bg-blue-700 text-white border-blue-700 shadow-xs'
+                      : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300 hover:text-blue-700'
+                  }`}
+                >
+                  {m.label}: {formatHoursDisplay(m.totalHours)} hrs ({m.renderedDays}d)
+                </button>
+              );
+            })}
+            <span className="ml-auto text-[11px] font-extrabold text-emerald-700">
+              Total Consolidated: {formatHoursDisplay(Math.max(totalMonthlyHours, consolidatedAllMonths.cumulativeHours))} /{' '}
+              {Number(selectedEmployee?.requiredHours) > 0 ? Number(selectedEmployee?.requiredHours) : 600} hrs
+            </span>
+          </div>
+        )}
       </div>
 
       {/* =========================================================

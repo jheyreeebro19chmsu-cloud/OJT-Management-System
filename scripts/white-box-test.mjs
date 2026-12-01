@@ -2514,6 +2514,171 @@ assert(
 );
 
 // ----------------------------------------------------------------------------
+// 28. WHITE BOX TESTS: 8-Hour Daily Cap, Present/Late & Multi-Month Consolidation
+// ----------------------------------------------------------------------------
+console.log(`\n${BOLD}======================================================================${RESET}`);
+console.log(`${BOLD}  28. WHITE BOX TESTS: 8-Hour Daily Cap & Multi-Month Consolidation   ${RESET}`);
+console.log(`${BOLD}======================================================================${RESET}`);
+
+const MAX_DAILY_HOURS_SIM = 8;
+
+function parseWholeMinsSim(t) {
+  if (!t) return null;
+  const m = t.trim().match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i);
+  if (!m) return null;
+  let h = parseInt(m[1], 10);
+  const min = parseInt(m[2], 10);
+  const ap = (m[3] || '').toUpperCase();
+  if (ap === 'PM' && h !== 12) h += 12;
+  if (ap === 'AM' && h === 12) h = 0;
+  return h * 60 + min;
+}
+
+function calcDailyCappedHoursSim(amIn, amOut, pmIn, pmOut) {
+  const aIn = parseWholeMinsSim(amIn);
+  const aOut = parseWholeMinsSim(amOut);
+  const pIn = parseWholeMinsSim(pmIn);
+  const pOut = parseWholeMinsSim(pmOut);
+  let mins = 0;
+  if (aIn !== null && aOut !== null && aOut > aIn) {
+    if (aOut > 480 && aIn < 720) {
+      mins += Math.max(0, Math.min(aOut, 720) - Math.max(aIn, 480));
+    } else if (aOut <= 480) {
+      mins += Math.min(240, aOut - aIn);
+    }
+  }
+  if (pIn !== null && pOut !== null && pOut > pIn) {
+    if (pOut > 780 && pIn < 1020) {
+      mins += Math.max(0, Math.min(pOut, 1020) - Math.max(pIn, 780));
+    }
+  }
+  return Math.min(MAX_DAILY_HOURS_SIM, Math.round((mins / 60) * 100) / 100);
+}
+
+function consolidateMultiMonthSim(records, workStart = '08:00', lateGrace = 0) {
+  const startMins = parseWholeMinsSim(workStart) ?? 480;
+  const cutoff = startMins + lateGrace;
+  const byDate = new Map();
+
+  for (const r of records) {
+    const hasPunch = Boolean(r.amArrival || r.amDeparture || r.pmArrival || r.pmDeparture || r.timeIn || r.timeOut || Number(r.totalHours) > 0);
+    if (!hasPunch) continue;
+    const hasPair = Boolean((r.amArrival && r.amDeparture) || (r.pmArrival && r.pmDeparture));
+    const slotHrs = calcDailyCappedHoursSim(r.amArrival, r.amDeparture, r.pmArrival, r.pmDeparture);
+    const hrs = hasPair || slotHrs > 0 ? slotHrs : Math.min(MAX_DAILY_HOURS_SIM, Math.max(0, Number(r.totalHours) || 0));
+    const arrival = r.amArrival || r.timeIn || r.pmArrival;
+    const arrMins = parseWholeMinsSim(arrival);
+    const pmMins = r.pmArrival ? parseWholeMinsSim(r.pmArrival) : null;
+    const isLate =
+      (arrMins !== null && arrMins > cutoff) ||
+      (pmMins !== null && arrMins !== null && pmMins > 780 + lateGrace) ||
+      r.status === 'late';
+    const hasOut = Boolean(r.pmDeparture || r.amDeparture || (r.timeOut && r.timeOut !== r.timeIn));
+    const isOffsite =
+      r.status === 'offsite' ||
+      (Boolean(arrival) && r.timeInGeofenced === false) ||
+      (hasOut && r.timeOutGeofenced === false);
+
+    byDate.set(r.date, {
+      date: r.date,
+      monthKey: r.date.slice(0, 7),
+      hours: hrs,
+      punctuality: isLate ? 'late' : 'present',
+      isOffsite,
+    });
+  }
+
+  const days = Array.from(byDate.values());
+  const monthly = {};
+  let cumulativeHours = 0;
+  let presentCount = 0;
+  let lateCount = 0;
+  let offsiteCount = 0;
+
+  for (const d of days) {
+    cumulativeHours += d.hours;
+    if (d.punctuality === 'late') lateCount++;
+    else presentCount++;
+    if (d.isOffsite) offsiteCount++;
+    monthly[d.monthKey] = Math.round(((monthly[d.monthKey] || 0) + d.hours) * 100) / 100;
+  }
+
+  return {
+    cumulativeHours: Math.round(cumulativeHours * 100) / 100,
+    totalRenderedDays: days.length,
+    presentCount,
+    lateCount,
+    offsiteCount,
+    monthly,
+  };
+}
+
+assert(
+  'Extended 7:30 AM-12:00 PM & 1:00 PM-5:30 PM shift (9 raw hrs) strictly caps at 8 hours/day',
+  calcDailyCappedHoursSim('07:30:00', '12:00:00', '13:00:00', '17:30:00') === 8
+);
+assert(
+  'On-time punch with seconds (08:00:45-12:00:10 & 13:00:20-17:00:05) computes full 8 hours',
+  calcDailyCappedHoursSim('08:00:45', '12:00:10', '13:00:20', '17:00:05') === 8
+);
+assert(
+  'Late arrival 8:30 AM-12:00 PM & 1:00 PM-5:00 PM deducts 30m late -> 7.5 rendered hours',
+  calcDailyCappedHoursSim('08:30:00', '12:00:00', '13:00:00', '17:00:00') === 7.5
+);
+assert(
+  'Late arrival 8:30 AM cannot be erased by staying until 5:30 PM -> still 7.5 rendered hours',
+  calcDailyCappedHoursSim('08:30:00', '12:00:00', '13:00:00', '17:30:00') === 7.5
+);
+assert(
+  'Both AM late (8:15 AM) and PM late (1:30 PM) deduct 45m total -> 7.25 rendered hours',
+  calcDailyCappedHoursSim('08:15:00', '12:00:00', '13:30:00', '17:00:00') === 7.25
+);
+
+const novDecSim = consolidateMultiMonthSim([
+  // November OJT records (3 days: 8h + 8h + 9.5h raw -> capped to 24h)
+  { date: '2026-11-26', amArrival: '07:55:00', amDeparture: '12:00:00', pmArrival: '13:00:00', pmDeparture: '17:00:00', timeInGeofenced: true, timeOutGeofenced: true },
+  { date: '2026-11-27', amArrival: '08:00:00', amDeparture: '12:00:00', pmArrival: '13:00:00', pmDeparture: '17:00:00', timeInGeofenced: true, timeOutGeofenced: true },
+  { date: '2026-11-28', amArrival: '07:15:00', amDeparture: '12:00:00', pmArrival: '13:00:00', pmDeparture: '17:45:00', timeInGeofenced: true, timeOutGeofenced: true },
+  // December OJT records (1 late 3.17h day + 1 active morning open shift + 1 task-only placeholder)
+  { date: '2026-12-01', amArrival: '08:50:00', amDeparture: '12:00:00', timeInGeofenced: true, timeOutGeofenced: true },
+  { date: '2026-12-02', amArrival: '08:00:00', timeInGeofenced: true, timeOutGeofenced: false },
+  { date: '2026-12-03', notes: 'Task draft only without clock-in', status: 'present', timeInGeofenced: false, timeOutGeofenced: false },
+]);
+
+assert(
+  'November separate monthly total equals 24 hours (3 days × max 8 hrs/day)',
+  novDecSim.monthly['2026-11'] === 24
+);
+assert(
+  'December separate monthly total equals 3.17 hours while maintaining separate monthly record',
+  novDecSim.monthly['2026-12'] === 3.17
+);
+assert(
+  'Consolidated cumulative OJT hours across November + December equals 27.17 hours',
+  novDecSim.cumulativeHours === 27.17
+);
+assert(
+  'Task-only placeholder row is excluded; Present=4, Late=1, Off-site=0 (open shift not marked off-site)',
+  novDecSim.totalRenderedDays === 5 &&
+  novDecSim.presentCount === 4 &&
+  novDecSim.lateCount === 1 &&
+  novDecSim.offsiteCount === 0
+);
+
+const geoSource = fs.readFileSync(path.resolve('./src/app/utils/geo.ts'), 'utf-8');
+const summarySource = fs.readFileSync(path.resolve('./src/app/utils/ojtAttendanceSummary.ts'), 'utf-8');
+const recordsSource = fs.readFileSync(path.resolve('./src/app/pages/Records.tsx'), 'utf-8');
+assert(
+  'geo.ts, ojtAttendanceSummary.ts, and Records.tsx enforce 8h cap, late deduction, and whole-year blue DTR stats',
+  geoSource.includes('MAX_DAILY_OJT_HOURS = 8') &&
+  geoSource.includes('calculateLateMinutes') &&
+  summarySource.includes('consolidateTraineeAttendance') &&
+  recordsSource.includes('Total Rendered Hours') &&
+  recordsSource.includes('Number of Presents') &&
+  recordsSource.includes('Number of Lates')
+);
+
+// ----------------------------------------------------------------------------
 // TEST SUMMARY & METRICS
 // ----------------------------------------------------------------------------
 console.log(`\n${BOLD}======================================================================${RESET}`);

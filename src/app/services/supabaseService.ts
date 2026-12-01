@@ -1,6 +1,6 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { Employee, TimeRecord, GeofenceZone, AppSettings, Evaluation, EvaluationQuestionnaire, Announcement, HostFeedback, AnnouncementSubmission, AnnouncementComment, HostSupervisor, RequiredDocument, MonitoringReport, MonthlyDttrRecord, TraineeDocuments, TraineeDocumentItem } from '../types';
-import { isWithinNegrosOccidental } from '../utils/geo';
+import { isWithinNegrosOccidental, calculate4SlotHours, MAX_DAILY_OJT_HOURS } from '../utils/geo';
 import { formatFileSize } from '../utils/attachmentHelper';
 import { TRAINEE_REQUIRED_HOURS } from '../data/ojtConstants';
 
@@ -1653,9 +1653,9 @@ const _empTimeRecordsCache = new Map<
 >();
 
 function safeMergeRecordHours(a?: number, b?: number): number {
-  const ha = Number(a) > 16 ? 0 : Number(a) || 0;
-  const hb = Number(b) > 16 ? 0 : Number(b) || 0;
-  return Math.max(ha, hb);
+  const ha = Number(a) > 16 ? 0 : Math.min(8, Math.max(0, Number(a) || 0));
+  const hb = Number(b) > 16 ? 0 : Math.min(8, Math.max(0, Number(b) || 0));
+  return Math.round(Math.min(8, Math.max(ha, hb)) * 100) / 100;
 }
 
 export async function fetchTimeRecords(force = false): Promise<TimeRecord[]> {
@@ -4355,18 +4355,20 @@ export function transformSupabaseTimeRecord(data: any): TimeRecord {
           : data.totalHours != null
             ? Number(data.totalHours)
             : undefined;
-      if (rawHrs !== undefined && rawHrs <= 16) {
-        return Math.round(rawHrs * 100) / 100;
+      const slotHrs = calculate4SlotHours(amArrival, amDeparture, pmArrival, pmDeparture, rawTimeIn, safeTimeOut);
+      const safeRaw =
+        rawHrs !== undefined && Number.isFinite(rawHrs) && rawHrs >= 0 && rawHrs <= 16
+          ? Math.min(MAX_DAILY_OJT_HOURS, Math.round(rawHrs * 100) / 100)
+          : 0;
+      const hasCompletedPair = Boolean(
+        (amArrival && amDeparture) ||
+          (pmArrival && pmDeparture) ||
+          (rawTimeIn && safeTimeOut)
+      );
+      if (hasCompletedPair || slotHrs > 0) {
+        return Math.min(MAX_DAILY_OJT_HOURS, slotHrs);
       }
-      let mins = 0;
-      const aIn = amArrival ? parseTimeToMinutes(amArrival) : null;
-      const aOut = amDeparture ? parseTimeToMinutes(amDeparture) : null;
-      const pIn = pmArrival ? parseTimeToMinutes(pmArrival) : null;
-      const pOut = pmDeparture ? parseTimeToMinutes(pmDeparture) : null;
-      if (aIn !== null && aOut !== null && aOut > aIn) mins += aOut - aIn;
-      if (pIn !== null && pOut !== null && pOut > pIn) mins += pOut - pIn;
-      if (mins > 0) return Math.round((mins / 60) * 100) / 100;
-      return rawHrs !== undefined ? Math.min(8, Math.max(0, Math.round(rawHrs * 100) / 100)) : undefined;
+      return rawHrs !== undefined ? safeRaw : undefined;
     })(),
     status: data.status,
     notes: cleanNotes,

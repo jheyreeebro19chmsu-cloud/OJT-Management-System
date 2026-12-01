@@ -600,10 +600,40 @@ export function TimeRecord() {
         newPmArrival,
         newPmDeparture,
         primaryTimeIn,
-        primaryTimeOut
+        primaryTimeOut,
+        settings.workStartTime,
+        settings.workEndTime
       );
 
-      const status = getAttendanceStatus(primaryTimeIn, settings.workStartTime, settings.lateThresholdMinutes, geofencePassed);
+      const effectiveInGeofenced = Boolean(
+        baseRec?.timeInGeofenced ||
+          baseRec?.amArrivalGeofenced ||
+          baseRec?.pmArrivalGeofenced ||
+          (slot.includes('arrival') && geofencePassed)
+      );
+      const effectiveOutGeofenced = primaryTimeOut
+        ? Boolean(
+            slot.includes('departure')
+              ? geofencePassed
+              : (baseRec?.timeOutGeofenced ?? true)
+          )
+        : true;
+      const isPmLateArrival =
+        slot === 'pm_arrival' &&
+        newPmArrival &&
+        (parseTimeToMinutes(newPmArrival) ?? 0) > 13 * 60;
+      const baseArrivalStatus = getAttendanceStatus(
+        primaryTimeIn,
+        settings.workStartTime,
+        0,
+        effectiveInGeofenced
+      );
+      const status: TimeRecordType['status'] =
+        !effectiveInGeofenced
+          ? 'offsite'
+          : baseArrivalStatus === 'late' || isPmLateArrival || baseRec?.status === 'late'
+            ? 'late'
+            : 'present';
 
       const slotPayload: Partial<TimeRecordType> = {
         amArrival: newAmArrival,
@@ -613,11 +643,11 @@ export function TimeRecord() {
         timeIn: primaryTimeIn,
         timeOut: primaryTimeOut,
         totalHours,
-        status: baseRec?.status === 'present' && totalHours > 9 ? 'overtime' : (baseRec?.status || status),
+        status,
         timeInFaceVerified: Boolean(baseRec?.timeInFaceVerified || slot === 'am_arrival' || slot === 'pm_arrival'),
-        timeInGeofenced: Boolean(baseRec?.timeInGeofenced || (slot.includes('arrival') && geofencePassed)),
+        timeInGeofenced: effectiveInGeofenced,
         timeOutFaceVerified: Boolean(baseRec?.timeOutFaceVerified || slot.includes('departure')),
-        timeOutGeofenced: Boolean(baseRec?.timeOutGeofenced || (slot.includes('departure') && geofencePassed)),
+        timeOutGeofenced: effectiveOutGeofenced,
         timeInLocation: baseRec?.timeInLocation || geofenceCoords || (currentEmp as any)?.registrationLocation,
         timeOutLocation: slot.includes('departure') ? (geofenceCoords || (currentEmp as any)?.registrationLocation || baseRec?.timeOutLocation) : baseRec?.timeOutLocation,
         amArrivalFaceVerified: Boolean(baseRec?.amArrivalFaceVerified || slot === 'am_arrival'),
@@ -633,13 +663,13 @@ export function TimeRecord() {
 
       let createdRecordId: string | null = null;
 
-      if (baseRec?.id && !baseRec.id.startsWith('local-')) {
+      if (baseRec?.id && !baseRec.id.startsWith('local-') && !baseRec.id.startsWith('dttr-')) {
         const updatedData: Partial<TimeRecordType> = {
           ...slotPayload,
           employeeId: targetEmpId,
           date: dateStr,
           totalHours,
-          status: baseRec.status === 'present' && totalHours > 9 ? 'overtime' : (baseRec.status || status),
+          status,
         };
         updateTimeRecord(baseRec.id, updatedData);
         createdRecordId = baseRec.id;
@@ -651,8 +681,8 @@ export function TimeRecord() {
           ...slotPayload,
           totalHours,
           status,
-          timeInGeofenced: Boolean(baseRec?.timeInGeofenced || geofencePassed),
-          timeOutGeofenced: slot.includes('departure') ? geofencePassed : Boolean(baseRec?.timeOutGeofenced),
+          timeInGeofenced: effectiveInGeofenced,
+          timeOutGeofenced: effectiveOutGeofenced,
           timeInFaceVerified: true,
           timeOutFaceVerified: Boolean(baseRec?.timeOutFaceVerified || slot.includes('departure')),
         });
@@ -672,7 +702,7 @@ export function TimeRecord() {
           timeIn: primaryTimeIn,
           timeOut: primaryTimeOut,
           totalHours,
-          status: (baseRec?.status || status),
+          status,
           amArrivalFaceVerified: slotPayload.amArrivalFaceVerified,
           amArrivalGeofenced: slotPayload.amArrivalGeofenced,
           amDepartureFaceVerified: slotPayload.amDepartureFaceVerified,

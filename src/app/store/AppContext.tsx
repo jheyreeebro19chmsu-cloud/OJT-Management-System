@@ -32,7 +32,8 @@ import {
   MonitoringReport,
   TraineeSelfMonitoringReport,
 } from '../types';
-import { GEOFENCE_RADIUS_METERS, getDTRSessionDate, calculateTotalHours, calculate4SlotHours } from '../utils/geo';
+import { GEOFENCE_RADIUS_METERS, MAX_DAILY_OJT_HOURS, getDTRSessionDate, calculateTotalHours, calculate4SlotHours } from '../utils/geo';
+import { consolidateTraineeAttendance } from '../utils/ojtAttendanceSummary';
 import { getCampusLocation } from '../utils/campusLocations';
 import { resolveHteLocation, isInvalidHteCompany, isTraineeRole, getTraineeGeofenceOverride } from '../utils/hteLocation';
 import { TRAINEE_REQUIRED_HOURS, getAcademicYearRequiredHours, normalizeTraineeRequiredHours } from '../data/ojtConstants';
@@ -5161,12 +5162,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
       rawPmIn || mergedDayPmIn || undefined,
       rawPmOut || mergedDayPmOut || undefined,
       rec.timeIn,
-      safeTimeOut
+      safeTimeOut,
+      settings.workStartTime,
+      settings.workEndTime
     );
-    const mergedHours = Math.max(
-      rec.totalHours && rec.totalHours > 0 && rec.totalHours <= 16 ? rec.totalHours : 0,
-      computedHrs || 0,
-      prevDay?.hours && prevDay.hours > 0 ? prevDay.hours : 0
+    const hasCompletedDayPair = Boolean(
+      ((rawAmIn || mergedDayAmIn) && (rawAmOut || mergedDayAmOut)) ||
+        ((rawPmIn || mergedDayPmIn) && (rawPmOut || mergedDayPmOut)) ||
+        (rec.timeIn && safeTimeOut)
+    );
+    const mergedHours = Math.min(
+      MAX_DAILY_OJT_HOURS,
+      hasCompletedDayPair || computedHrs > 0
+        ? computedHrs
+        : Math.max(
+            rec.totalHours && rec.totalHours > 0 && rec.totalHours <= 16 ? Math.min(MAX_DAILY_OJT_HOURS, rec.totalHours) : 0,
+            prevDay?.hours && prevDay.hours > 0 ? Math.min(MAX_DAILY_OJT_HOURS, prevDay.hours) : 0
+          )
     );
     const mergedTasks = cleanTasks || prevDay?.tasks || '';
 
@@ -5202,9 +5214,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
     monthlyDttrsRef.current = nextList;
     setMonthlyDttrs(nextList);
     saveToStorage(STORAGE_KEYS.MONTHLY_DTTR, nextList);
+    try {
+      window.dispatchEvent(
+        new CustomEvent('ojt_live_dttr_updated', {
+          detail: {
+            timeRecords: [{ ...rec, totalHours: mergedHours }],
+            monthlyDttrs: [updatedDttr],
+          },
+        })
+      );
+    } catch {}
     supabaseService
       .saveDttrStoreToStorage({
-        timeRecords: [rec],
+        timeRecords: [{ ...rec, totalHours: mergedHours }],
         monthlyDttrs: [updatedDttr],
       })
       .catch(() => {});
@@ -5292,7 +5314,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         timeOutGeofenced: Boolean(existing.timeOutGeofenced || recordWithAY.timeOutGeofenced),
         timeInPhoto: existing.timeInPhoto || recordWithAY.timeInPhoto,
         timeOutPhoto: recordWithAY.timeOutPhoto || existing.timeOutPhoto,
-        totalHours: Math.max(recordWithAY.totalHours || 0, existing.totalHours || 0),
+        totalHours: Math.min(MAX_DAILY_OJT_HOURS, Math.max(recordWithAY.totalHours || 0, existing.totalHours || 0)),
         notes: recordWithAY.notes !== undefined ? recordWithAY.notes : existing.notes,
         academicYear: existing.academicYear || recordWithAY.academicYear,
       };
@@ -5327,7 +5349,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
               amDeparture: latestLocal.amDeparture || created.amDeparture,
               pmArrival: latestLocal.pmArrival || created.pmArrival,
               pmDeparture: latestLocal.pmDeparture || created.pmDeparture,
-              totalHours: Math.max(latestLocal.totalHours || 0, created.totalHours || 0),
+              totalHours: Math.min(MAX_DAILY_OJT_HOURS, Math.max(latestLocal.totalHours || 0, created.totalHours || 0)),
               amArrivalFaceVerified: Boolean(latestLocal.amArrivalFaceVerified || created.amArrivalFaceVerified),
               amDepartureFaceVerified: Boolean(latestLocal.amDepartureFaceVerified || created.amDepartureFaceVerified),
               pmArrivalFaceVerified: Boolean(latestLocal.pmArrivalFaceVerified || created.pmArrivalFaceVerified),
@@ -5464,7 +5486,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           amDepartureGeofenced: Boolean(r.amDepartureGeofenced || enrichedData.amDepartureGeofenced),
           pmArrivalGeofenced: Boolean(r.pmArrivalGeofenced || enrichedData.pmArrivalGeofenced),
           pmDepartureGeofenced: Boolean(r.pmDepartureGeofenced || enrichedData.pmDepartureGeofenced),
-          totalHours: Math.max(enrichedData.totalHours || 0, r.totalHours || 0),
+          totalHours: Math.min(MAX_DAILY_OJT_HOURS, Math.max(enrichedData.totalHours || 0, r.totalHours || 0)),
         };
         if ('timeInPhoto' in data && !data.timeInPhoto) {
           delete (next as any).timeInPhoto;
@@ -5799,12 +5821,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (currentUser.email) validIds.add(currentUser.email.toLowerCase());
     }
 
-    return timeRecords
-      .filter((r) => {
-        const rEmpId = (r.employeeId || '').trim();
-        return validIds.has(rEmpId) || validIds.has(rEmpId.toLowerCase());
-      })
-      .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    return consolidateTraineeAttendance({
+      timeRecords,
+      monthlyDttrs,
+      employeeIds: Array.from(validIds),
+      workStartTime: settings.workStartTime,
+      workEndTime: settings.workEndTime,
+      lateThresholdMinutes: settings.lateThresholdMinutes,
+      includeLocalBackups: isTargetingUserInRecords,
+    }).records;
   };
 
   const updateGeofenceZones = (zones: GeofenceZone[]) => {
