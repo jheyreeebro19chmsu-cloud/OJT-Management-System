@@ -1,3 +1,4 @@
+import { requirementPhase } from './requirementPhases';
 import {
   Award,
   BookOpen,
@@ -226,6 +227,7 @@ export function resolveStandardDocKeyFromId(documentId?: string): TraineeDocKey 
 export function isStandardRequirementItem(req: RequiredDocument, empId?: string): boolean {
   if (!req) return false;
   if (req.targetRequirementKey) return true;
+  if (requirementPhase(req) !== 'pre') return false;
   const normalizedTitle = String(req.title || '').toLowerCase().trim();
   return REQUIRED_TRAINEE_DOCUMENTS.some(
     (std) =>

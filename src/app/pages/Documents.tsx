@@ -1,3 +1,5 @@
+import { RequirementGroups, RequirementPhaseSelect } from '../components/RequirementGroups';
+import { sameRequirementTitle, type RequirementPhase } from '../data/requirementPhases';
 import React, { useState, useMemo, useEffect } from 'react';
 import {
   FileText,
@@ -127,6 +129,7 @@ export function Documents() {
 
   // Trainee can add more custom documents
   const [addDocDialog, setAddDocDialog] = useState<{
+    phase: RequirementPhase;
     title: string;
     description: string;
     notes: string;
@@ -259,7 +262,7 @@ export function Documents() {
         c.targetRequirementKey === std.key ||
         c.id === std.id ||
         c.id === `req-${std.key}-${employee?.id}` ||
-        c.title.toLowerCase().trim() === std.title.toLowerCase().trim()
+        sameRequirementTitle(c, std)
       );
 
       // Check localStorage for template cached by instructor
@@ -331,7 +334,7 @@ export function Documents() {
           d.key === custom.id ||
           d.id === custom.id ||
           custom.targetRequirementKey === d.key ||
-          d.title.toLowerCase().trim() === custom.title.toLowerCase().trim()
+          sameRequirementTitle(d, custom)
         );
       });
 
@@ -362,6 +365,7 @@ export function Documents() {
         );
         list.push({
           key: custom.id as any,
+          phase: custom.phase,
           id: custom.id,
           num: String(list.length + 1),
           title: custom.title,
@@ -1370,6 +1374,10 @@ export function Documents() {
     });
   };
 
+  const openAddDocument = (phase: RequirementPhase = 'pre') => {
+    setAddDocDialog({ phase, title: '', description: '', notes: '', files: [] });
+  };
+
   const handleAddDocumentSubmit = async () => {
     if (!addDocDialog) return;
     const title = addDocDialog.title.trim();
@@ -1393,6 +1401,7 @@ export function Documents() {
 
       // 1. Add requirement to AppContext / storage
       const createdReq = addRequiredDocument(targetEmpId, {
+        phase: dialogSnapshot.phase,
         title,
         description: dialogSnapshot.description.trim() || 'Custom OJT document submitted by trainee.',
         notes: dialogSnapshot.notes.trim() || '',
@@ -1400,6 +1409,8 @@ export function Documents() {
         academicYear: settings?.activeAcademicYear,
         submittedByRole: 'employee',
       });
+      setSearchQuery('');
+      setStatusFilter('all');
       const docKey = createdReq?.id || `doc-custom-${Date.now()}`;
 
       // 2. If files were selected, attach optimistically & finish upload in background
@@ -2350,14 +2361,7 @@ export function Documents() {
         <div className="flex items-center gap-2.5 self-start sm:self-center shrink-0 flex-wrap">
           <button
             type="button"
-            onClick={() =>
-              setAddDocDialog({
-                title: '',
-                description: '',
-                notes: '',
-                files: [],
-              })
-            }
+            onClick={() => openAddDocument()}
             className="px-4 py-2 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs font-bold inline-flex items-center gap-2 shadow-md shadow-blue-200 transition-all cursor-pointer hover:shadow-lg hover:scale-[1.02] active:scale-[0.98]"
             title="Add another document to your records"
           >
@@ -2578,14 +2582,7 @@ export function Documents() {
 
             <button
               type="button"
-              onClick={() =>
-                setAddDocDialog({
-                  title: '',
-                  description: '',
-                  notes: '',
-                  files: [],
-                })
-              }
+              onClick={() => openAddDocument()}
               className="px-3.5 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition-all whitespace-nowrap cursor-pointer flex items-center gap-1.5 ml-auto sm:ml-0"
               title="Add a custom document to your list"
             >
@@ -2615,7 +2612,7 @@ export function Documents() {
         </div>
 
         {/* Attachment Rows List */}
-        {filteredDocRequirements.length === 0 ? (
+        {filteredDocRequirements.length === 0 && filteredAdditionalDocRequirements.length === 0 && (
           <div className="p-8 text-center bg-white rounded-2xl border border-dashed border-slate-200">
             <FileGeneric size={32} className="mx-auto text-slate-300 mb-2" />
             <p className="text-sm font-semibold text-slate-700">No documents found matching your filter</p>
@@ -2631,7 +2628,13 @@ export function Documents() {
               Reset Filters
             </button>
           </div>
-        ) : (
+        )}
+        <RequirementGroups
+          onAdd={openAddDocument}
+          filtering={Boolean(searchQuery.trim() || statusFilter !== 'all')}
+          standardCount={filteredDocRequirements.length}
+          additional={filteredAdditionalDocRequirements}
+          standard={(
           <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs divide-y divide-slate-100 overflow-hidden">
             {paginatedDocRequirements.map((item) => renderDocumentRow(item))}
 
@@ -2695,32 +2698,17 @@ export function Documents() {
               </div>
             )}
           </div>
-        )}
-
-        {/* Additional Documents (Optional - Excluded from 10 Pre-Requirements) */}
-        {filteredAdditionalDocRequirements.length > 0 && (
-          <div className="mt-6 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-1">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  Additional Documents
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700 border border-purple-200">
-                    Optional • Not in 10 Pre-Requirements
-                  </span>
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Extra uploaded or departmental documents. These do not affect your 10 required pre-requirements or enrollment eligibility.
-                </p>
+          )}
+          renderAdditional={(docs) => (
+            <div className="space-y-2">
+              <h3 className="text-sm font-bold text-slate-800">Additional documents</h3>
+              <p className="text-xs text-slate-500">These documents are separate from the 10 mandatory pre-requirements.</p>
+              <div className="bg-white rounded-2xl border border-purple-200/80 shadow-2xs divide-y divide-slate-100 overflow-hidden">
+                {docs.map((item) => renderDocumentRow(item))}
               </div>
-              <span className="text-xs font-semibold text-slate-500 shrink-0">
-                {filteredAdditionalDocRequirements.length} additional {filteredAdditionalDocRequirements.length === 1 ? "document" : "documents"}
-              </span>
             </div>
-            <div className="bg-white rounded-2xl border border-purple-200/80 shadow-2xs divide-y divide-slate-100 overflow-hidden">
-              {filteredAdditionalDocRequirements.map((item) => renderDocumentRow(item))}
-            </div>
-          </div>
-        )}
+          )}
+        />
       </div>
 
       {/* Submit Document with Description & Notes Dialog Modal */}
@@ -2960,6 +2948,7 @@ export function Documents() {
                 </div>
               </div>
 
+              <RequirementPhaseSelect value={addDocDialog.phase} onChange={(phase) => setAddDocDialog({ ...addDocDialog, phase })} />
               {/* Document Title */}
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-slate-700 flex items-center justify-between">

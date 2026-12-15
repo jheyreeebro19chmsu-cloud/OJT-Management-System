@@ -1,3 +1,4 @@
+import { sameRequirementTitle, type RequirementPhase } from '../data/requirementPhases';
 import { sortAnnouncements } from '../utils/announcementHelper';
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
 import { toast } from 'sonner';
@@ -344,6 +345,7 @@ interface AppContextType {
       instructorId?: string;
       templateUrl?: string;
       templateName?: string;
+      phase?: RequirementPhase;
       targetRequirementKey?: string;
       maxFileSize?: number;
       allowedFileTypes?: string[];
@@ -6674,6 +6676,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       instructorId?: string;
       templateUrl?: string;
       templateName?: string;
+      phase?: RequirementPhase;
       targetRequirementKey?: string;
       maxFileSize?: number;
       allowedFileTypes?: string[];
@@ -6687,7 +6690,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const isStandardTpl = Boolean(
       data.targetRequirementKey ||
         DEFAULT_OJT_REQUIRED_DOCUMENTS.some(
-          (std) => std.title.toLowerCase().trim() === data.title.trim().toLowerCase()
+          (std) => sameRequirementTitle(std, data)
         )
     );
     const isInstructorAdded = Boolean(
@@ -6761,6 +6764,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       instructorId: data.instructorId,
       templateUrl: data.templateUrl || data.fileUrl || data.dataUrl,
       templateName: data.templateName || data.fileName,
+      phase: isStandardTpl ? 'pre' : data.phase ?? 'pre',
       targetRequirementKey: data.targetRequirementKey,
       maxFileSize: data.maxFileSize,
       allowedFileTypes: data.allowedFileTypes,
@@ -6790,7 +6794,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         (d) =>
           d.id !== newDoc.id &&
           !(
-            d.title.toLowerCase().trim() === newDoc.title.toLowerCase().trim() &&
+            sameRequirementTitle(d, newDoc) &&
             (d.employeeId || 'all') === (newDoc.employeeId || 'all')
           )
       ),
@@ -6893,7 +6897,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const combined = [...assignedDocs];
     for (const std of standardDocs) {
       const alreadyExists = combined.some(
-        (c) => c.title.toLowerCase().trim() === std.title.toLowerCase().trim()
+        (c) => sameRequirementTitle(c, std)
       );
       if (!alreadyExists) {
         combined.push(std);

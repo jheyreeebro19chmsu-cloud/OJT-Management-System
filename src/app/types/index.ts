@@ -1,3 +1,4 @@
+import type { RequirementPhase } from '../data/requirementPhases';
 export interface TraineeGeofenceOverride {
   lat: number;
   lng: number;
@@ -506,6 +507,7 @@ export interface RequiredDocument {
   instructorId?: string;
   templateUrl?: string;
   templateName?: string;
+  phase?: RequirementPhase;
   targetRequirementKey?: string;
   maxFileSize?: number;
   allowedFileTypes?: string[];

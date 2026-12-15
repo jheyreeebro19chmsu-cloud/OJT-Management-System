@@ -1,3 +1,5 @@
+import { RequirementGroups, RequirementPhaseSelect } from '../../components/RequirementGroups';
+import { requirementPhase, requirementPhases, type RequirementPhase } from '../../data/requirementPhases';
 import { AcademicFields } from '../../components/AcademicFields';
 import { AcademicFilters } from '../../components/AcademicFilters';
 import { emptyGroup, groupLabel, matchesGroup } from '../../utils/academicGroups';
@@ -128,6 +130,11 @@ export function AdminEmployees() {
   const [addressValue, setAddressValue] = useState('');
   const [editingPhone, setEditingPhone] = useState(false);
   const [phoneValue, setPhoneValue] = useState('');
+  const [docPhase, setDocPhase] = useState<RequirementPhase>('pre');
+  const customRequirements = useMemo(
+    () => requiredDocuments.filter((doc) => !isStandardRequirementItem(doc)),
+    [requiredDocuments]
+  );
   const [docTitle, setDocTitle] = useState('');
   const [docDescription, setDocDescription] = useState('');
   const [docNotes, setDocNotes] = useState('');
@@ -139,6 +146,7 @@ export function AdminEmployees() {
       id: string;
       file: File;
       title: string;
+      phase: RequirementPhase;
       targetKey: string;
       description: string;
       notes: string;
@@ -427,6 +435,7 @@ export function AdminEmployees() {
       instructorId: currentUser?.id,
       templateUrl: optUrl,
       templateName: optFileName,
+      phase: docPhase,
       targetRequirementKey: targetKeySnap,
       maxFileSize: maxBytes,
       allowedFileTypes: allowedTypesSnap,
@@ -545,6 +554,7 @@ export function AdminEmployees() {
         uploadedBy: currentUser?.name || 'Instructor',
         templateUrl: previewUrl,
         templateName: item.file.name,
+        phase: item.phase,
         targetRequirementKey: item.targetKey !== 'new' ? item.targetKey : undefined,
         maxFileSize: 10 * 1024 * 1024,
         allowedFileTypes: ['.pdf', '.docx', '.png', '.jpg'],
@@ -599,7 +609,7 @@ export function AdminEmployees() {
     const match = requiredDocuments?.find(
       (r) =>
         r.targetRequirementKey === docKey ||
-        (docTitle && r.title.toLowerCase().trim() === docTitle.toLowerCase().trim())
+        (docTitle && requirementPhase(r) === 'pre' && r.title.toLowerCase().trim() === docTitle.toLowerCase().trim())
     );
     if (match && (match.fileUrl || match.dataUrl || (match.files && match.files.length > 0))) {
       return {
@@ -3016,7 +3026,7 @@ export function AdminEmployees() {
                     }`}
                   >
                     <FileText size={14} />
-                    Requirements Guidelines ({REQUIRED_TRAINEE_DOCUMENTS.length + (requiredDocuments?.length || 0)})
+                    Requirements Guidelines ({REQUIRED_TRAINEE_DOCUMENTS.length + customRequirements.length})
                   </button>
                 </div>
 
@@ -3033,6 +3043,7 @@ export function AdminEmployees() {
                     type="button"
                     onClick={() => {
                       setAddDocFile(null);
+                      setDocPhase('pre');
                       setAddDocTargetKey('new');
                       setShowAddDocModal(true);
                     }}
@@ -3187,18 +3198,16 @@ export function AdminEmployees() {
                         className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold text-gray-700 focus:outline-none focus:ring-2 focus:ring-violet-500/20 max-w-[200px]"
                       >
                         <option value="all">
-                          All Requirements ({REQUIRED_TRAINEE_DOCUMENTS.length + requiredDocuments.filter((r) => !r.targetRequirementKey).length})
+                          All Requirements ({REQUIRED_TRAINEE_DOCUMENTS.length + customRequirements.length})
                         </option>
                         {REQUIRED_TRAINEE_DOCUMENTS.map((req) => (
                           <option key={req.key} value={req.key}>
                             {req.num}. {req.title}
                           </option>
                         ))}
-                        {requiredDocuments
-                          .filter((r) => !r.targetRequirementKey)
-                          .map((cReq, cIdx) => (
+                        {customRequirements.map((cReq, cIdx) => (
                             <option key={cReq.id} value={cReq.id}>
-                              #{REQUIRED_TRAINEE_DOCUMENTS.length + cIdx + 1}. {cReq.title} (Custom)
+                              #{REQUIRED_TRAINEE_DOCUMENTS.length + cIdx + 1}. {cReq.title} ({requirementPhases.find((p) => p.id === requirementPhase(cReq))?.label})
                             </option>
                           ))}
                       </select>
@@ -3466,9 +3475,7 @@ export function AdminEmployees() {
                                   })}
 
                                   {/* Custom Instructor-Added Requirements in Matrix */}
-                                  {requiredDocuments
-                                    .filter((r) => !r.targetRequirementKey)
-                                    .map((cReq, cIdx) => {
+                                  {customRequirements.map((cReq, cIdx) => {
                                       const res = resolveCustomTraineeDoc(trainee, cReq);
                                       const docNum = REQUIRED_TRAINEE_DOCUMENTS.length + cIdx + 1;
                                       if (res.hasFile) {
@@ -3645,7 +3652,11 @@ export function AdminEmployees() {
               </div>
             ) : (
               /* Requirements Guidelines & Setup View */
-              <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-sm space-y-6">
+              <RequirementGroups
+                standardCount={REQUIRED_TRAINEE_DOCUMENTS.length}
+                additional={customRequirements}
+                standard={(
+                  <div className="space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-gray-100 pb-5">
                   <div>
                     <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
@@ -3653,7 +3664,7 @@ export function AdminEmployees() {
                       Standard Mandatory OJT Requirements ({REQUIRED_TRAINEE_DOCUMENTS.length})
                     </h3>
                     <p className="text-xs text-gray-500 mt-1">
-                      Official institutional documents required for trainee onboarding, deployment, and final completion across CHMSU.
+                      Complete these ten institutional documents before deployment.
                     </p>
                   </div>
                 </div>
@@ -3801,16 +3812,16 @@ export function AdminEmployees() {
                     );
                   })}
                 </div>
-
-                {/* Custom Departmental Documents (if any) */}
-                {requiredDocuments && requiredDocuments.length > 0 && (
-                  <div className="space-y-3 pt-4 border-t border-gray-100">
+                  </div>
+                )}
+                renderAdditional={(docs) => (
+                  <div className="space-y-3">
                     <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider flex items-center gap-1.5">
                       <FileText size={14} className="text-violet-600" />
-                      Additional Departmental Requirements & Templates ({requiredDocuments.length})
+                      Additional Requirements ({docs.length})
                     </h4>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                      {requiredDocuments.map((doc, idx) => {
+                      {docs.map((doc) => {
                         const hasTemplate = Boolean(doc.fileUrl || doc.dataUrl || doc.fileName);
                         return (
                           <div key={doc.id} className="p-4 rounded-2xl border border-violet-200 bg-violet-50/30 flex flex-col justify-between">
@@ -3818,13 +3829,13 @@ export function AdminEmployees() {
                               <div className="flex items-center justify-between gap-2 mb-1.5">
                                 <span className="text-xs font-bold text-gray-900 flex items-center gap-2">
                                   <span className="w-5 h-5 rounded-md bg-violet-100 text-violet-800 text-[10px] font-black flex items-center justify-center">
-                                    {REQUIRED_TRAINEE_DOCUMENTS.length + idx + 1}
+                                    {REQUIRED_TRAINEE_DOCUMENTS.length + customRequirements.indexOf(doc) + 1}
                                   </span>
                                   {doc.title}
                                 </span>
                                 <div className="flex items-center gap-1.5">
                                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-violet-100 text-violet-800 border border-violet-200">
-                                    {doc.targetRequirementKey ? 'Standard Template' : 'Custom Requirement'}
+                                    Custom Requirement
                                   </span>
                                   <button
                                     type="button"
@@ -3901,7 +3912,7 @@ export function AdminEmployees() {
                               )}
                             </div>
                             <div className="mt-3 pt-2.5 border-t border-violet-100 flex items-center justify-between text-[11px] text-gray-400">
-                              <span>Due: {doc.dueDate || 'Prior to Deployment'}</span>
+                              <span>Due: {doc.dueDate || 'No due date'}</span>
                               <span className="text-violet-700 font-semibold">A.Y. {doc.academicYear || settings.activeAcademicYear}</span>
                             </div>
                           </div>
@@ -3910,7 +3921,7 @@ export function AdminEmployees() {
                     </div>
                   </div>
                 )}
-              </div>
+              />
             )}
           </div>
         ) : totalFiltered === 0 ? (
@@ -6923,6 +6934,7 @@ export function AdminEmployees() {
 
             {/* Modal Body */}
             <div className="p-6 space-y-4 max-h-[75vh] overflow-y-auto text-xs">
+              <RequirementPhaseSelect value={docPhase} onChange={setDocPhase} standard={addDocTargetKey !== "new"} />
               {/* Document Title */}
               <div>
                 <label className="block text-xs font-bold text-gray-700 mb-1">
@@ -6960,7 +6972,7 @@ export function AdminEmployees() {
               {/* Requirement Type / Standard Mapping */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">Target Category</label>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">Requirement type</label>
                   <select
                     value={addDocTargetKey}
                     onChange={(e) => setAddDocTargetKey(e.target.value)}
@@ -7291,6 +7303,7 @@ export function AdminEmployees() {
                         id: `batch-${Date.now()}-${i}`,
                         file: f,
                         title: matchedStd ? matchedStd.title : nameWithoutExt,
+                        phase: 'pre' as RequirementPhase,
                         targetKey: matchedStd ? matchedStd.key : 'new',
                         description: `Instructor template for ${nameWithoutExt}`,
                         notes: '',
@@ -7370,6 +7383,8 @@ export function AdminEmployees() {
                               ))}
                             </optgroup>
                           </select>
+                          <RequirementPhaseSelect value={item.phase} standard={item.targetKey !== "new"}
+                            onChange={(phase) => setBatchDocFiles((prev) => prev.map((b) => b.id === item.id ? { ...b, phase } : b))} />
                         </div>
                       </div>
                     ))}
