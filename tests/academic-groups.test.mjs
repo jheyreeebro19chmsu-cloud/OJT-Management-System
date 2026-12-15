@@ -25,3 +25,11 @@ test('independent and combined filters preserve unclassified trainees on reset',
   assert.equal(count({ course: 'bs it', section: '4b' }), 0);
   assert.equal(count(emptyGroup), rows.length);
 });
+
+test('existing letters and typed section names are filterable together', () => {
+  const trainees = ['A', 'B', 'C', '4D', 'Block 12', ' block  12 '].map(section => ({ course: 'BSIS', section }));
+  const options = groupOptions(trainees, 'section', 'bsis');
+  assert.equal(options.length, 5);
+  assert.ok(options.some(([key, label]) => key === 'block 12' && label === 'Block 12'));
+  assert.equal(trainees.filter(row => matchesGroup(row, { section: 'block 12' })).length, 2);
+});
