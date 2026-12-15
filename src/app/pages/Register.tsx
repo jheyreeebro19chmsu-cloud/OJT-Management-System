@@ -1,3 +1,4 @@
+import { AcademicFields } from '../components/AcademicFields';
 import L from 'leaflet';
 import {
   ArrowLeft,
@@ -343,6 +344,7 @@ export function Register() {
     schoolName: 'Carlos Hilado Memorial State University',
     campus: '',
     course: '',
+    section: '',
     supervisorName: '',
     // Employment
     employeeId: '',
@@ -528,7 +530,6 @@ export function Register() {
       schoolName: 'Carlos Hilado Memorial State University',
       campus: prev.campus || 'Talisay Campus',
       department: prev.department || 'College of Computer Studies',
-      course: prev.course || 'Bachelor of Science in Information Technology',
       birthdate: prev.birthdate || '1990-01-01',
       age: prev.age || '36',
       country: 'PH',
@@ -1226,6 +1227,10 @@ export function Register() {
   );
 
   const handleSubmit = async () => {
+    if (role === 'trainee' && (!form.course.trim() || !form.section.trim())) {
+      toast.error('Please enter your course and section');
+      return;
+    }
     if (isSubmitting) return; // debounce: block re-entry while a submit is in flight
     if (!form.email?.trim() && (isGoogleAuth || oauthPending)) {
       const recovered = getVerifiedGoogleEmail();
@@ -1287,7 +1292,7 @@ export function Register() {
         contactPhone: form.contactPhone,
         schoolName: form.schoolName,
         campus: form.campus,
-        course: form.course,
+        course: role === 'trainee' ? form.course : undefined,
         department: form.department,
         supervisorName: form.supervisorName,
         position: form.position,
@@ -1360,6 +1365,8 @@ export function Register() {
     try {
       result = await registerEmployee({
         ...form,
+        course: role === 'trainee' ? form.course.trim() : '',
+        section: role === 'trainee' ? form.section.trim() : undefined,
         academicYear: settings.activeAcademicYear,
         name: composedName,
         employeeId: empId,
@@ -1443,7 +1450,8 @@ export function Register() {
             telephone: form.contactPhone,
             schoolName: form.schoolName,
             campus: form.campus,
-            course: form.course,
+            course: role === 'trainee' ? form.course.trim() : '',
+            section: role === 'trainee' ? form.section.trim() : undefined,
             startDate: form.startDate,
             endDate: form.endDate,
             requiredHours:
@@ -1735,7 +1743,6 @@ export function Register() {
         }
         if (!form.campus) errors.push('Please select your CHMSU Campus');
         if (!form.department) errors.push('Please select your Department');
-        if (!form.course) errors.push('Please select your Program / Course');
         if (!form.birthdate?.trim()) errors.push('Please provide your Birthdate');
         if (!hasValidCountry) errors.push('Please select your Country');
         if (!hasValidRegion) errors.push('Please select your Region');
@@ -1777,7 +1784,8 @@ export function Register() {
       if (step === 2) {
         if (!form.campus) errors.push('Please select your Campus');
         if (!form.department) errors.push('Please select your Department');
-        if (!form.course) errors.push('Please select your Program / Course');
+        if (!form.course.trim()) errors.push('Please enter your course');
+        if (!form.section.trim()) errors.push('Please enter your section');
         // Student ID is optional but must be unique if provided
         if (form.employeeId?.trim() && employeeIdTaken === true) {
           errors.push('This Student ID is already taken. Please use a different ID or leave it blank.');
@@ -2342,7 +2350,7 @@ export function Register() {
                     <div>
                       <p className="font-bold text-purple-900 mb-0.5">Google Instructor Account Verified!</p>
                       <p className="text-purple-700 leading-relaxed">
-                        Your information (Name, Address, Phone Number, Campus, Department, and Course) has been directly filled in. Review your details below and click <span className="font-extrabold text-purple-900">Create Instructor Account</span> to register.
+                        Your information (Name, Address, Phone Number, Campus, and Department) has been directly filled in. Review your details below and click <span className="font-extrabold text-purple-900">Create Instructor Account</span> to register.
                       </p>
                     </div>
                   </div>
@@ -3336,33 +3344,6 @@ export function Register() {
                                 ))}
                               </select>
                             </div>
-                            <div>
-                              <label className="text-xs font-semibold text-gray-600 block mb-1">Program *</label>
-                              <select
-                                value={form.course}
-                                onChange={(e) => {
-                                  const selectedCourse = e.target.value;
-                                  update('course', selectedCourse);
-                                  if (selectedCourse && !form.department) {
-                                    for (const dept of departmentOptions) {
-                                      const courses = getCoursesForDepartment(dept);
-                                      if (courses.includes(selectedCourse)) {
-                                        update('department', dept);
-                                        break;
-                                      }
-                                    }
-                                  }
-                                }}
-                                className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50 cursor-pointer"
-                              >
-                                <option value="">Select Program</option>
-                                {selectedProgramOptions.map((program) => (
-                                  <option key={program} value={program}>
-                                    {program}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
                           </div>
                         </div>
                       )}
@@ -4063,7 +4044,7 @@ export function Register() {
               </motion.div>
             )}
 
-            {role !== null && step === 2 && (
+            {role === 'trainee' && step === 2 && (
               <motion.div
                 key="step2"
                 initial={{ opacity: 0, x: 20 }}
@@ -4132,33 +4113,8 @@ export function Register() {
                       ))}
                     </select>
                   </div>
-                  <div>
-                    <label className="text-xs font-semibold text-gray-600 block mb-1">Program *</label>
-                    <select
-                      value={form.course}
-                      onChange={(e) => {
-                        const selectedCourse = e.target.value;
-                        update('course', selectedCourse);
-                        if (selectedCourse && !form.department) {
-                          for (const dept of departmentOptions) {
-                            const courses = getCoursesForDepartment(dept);
-                            if (courses.includes(selectedCourse)) {
-                              update('department', dept);
-                              break;
-                            }
-                          }
-                        }
-                      }}
-                      className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50 cursor-pointer"
-                    >
-                      <option value="">Select Program</option>
-                      {selectedProgramOptions.map((program) => (
-                        <option key={program} value={program}>
-                          {program}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <AcademicFields required course={form.course} section={form.section}
+                    suggestions={selectedProgramOptions} onChange={update} />
 
                   {/* Student ID — optional but unique */}
                   <div>

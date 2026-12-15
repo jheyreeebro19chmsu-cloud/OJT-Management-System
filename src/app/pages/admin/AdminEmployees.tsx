@@ -1,3 +1,6 @@
+import { AcademicFields } from '../../components/AcademicFields';
+import { AcademicFilters } from '../../components/AcademicFilters';
+import { emptyGroup, groupLabel, matchesGroup } from '../../utils/academicGroups';
 import { Users, Search, Plus, Trash2, Camera, CheckCircle, XCircle, Eye, X, User, MapPin, Shield, Printer, FileText, Download, FileCheck, CheckCircle2, ExternalLink, MoreVertical, RefreshCw, Building, ChevronLeft, ChevronRight, Edit3, Check, AlertTriangle, GraduationCap, Clock, ShieldCheck, CheckSquare, Square, Send, UserMinus, Sparkles, Building2, Filter, Upload, FilePlus, Files } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import React, { useState, useEffect, useMemo } from 'react';
@@ -41,6 +44,7 @@ const BLANK_FORM = {
   schoolName: 'Carlos Hilado Memorial State University',
   campus: '',
   course: '',
+  section: '',
   startDate: '',
   endDate: '',
   requiredHours: 600,
@@ -632,7 +636,9 @@ export function AdminEmployees() {
   const [batchDeployOpen, setBatchDeployOpen] = useState(false);
   const [deployTargetHteId, setDeployTargetHteId] = useState('');
   const [deploySelectedStudentIds, setDeploySelectedStudentIds] = useState<string[]>([]);
-  const [deployCourseFilter, setDeployCourseFilter] = useState('all');
+  const [rosterGroup, setRosterGroup] = useState(emptyGroup);
+  const [deployGroup, setDeployGroup] = useState(emptyGroup);
+  const canFilterGroups = ['admin', 'instructor'].includes(currentUser?.role || '');
   const [deployStatusFilter, setDeployStatusFilter] = useState<'all' | 'unassigned' | 'assigned'>('all');
   const [deploySearch, setDeploySearch] = useState('');
   const [isDeploying, setIsDeploying] = useState(false);
@@ -644,7 +650,7 @@ export function AdminEmployees() {
   const [docViewMode, setDocViewMode] = useState<'monitoring' | 'requirements'>('monitoring');
   const [docFilterStatus, setDocFilterStatus] = useState<'all' | 'pending' | 'compliant' | 'incomplete'>('all');
   const [docFilterRequirement, setDocFilterRequirement] = useState<string>('all');
-  const [docFilterCourse, setDocFilterCourse] = useState<string>('all');
+  const [docGroup, setDocGroup] = useState(emptyGroup);
   const [docSearch, setDocSearch] = useState<string>('');
   const [docMonitoringPage, setDocMonitoringPage] = useState<number>(1);
   const docMonitoringPerPage = 10;
@@ -918,12 +924,12 @@ export function AdminEmployees() {
       if (q) {
         const matchName = (t.name || '').toLowerCase().includes(q);
         const matchId = (t.employeeId || '').toLowerCase().includes(q);
-        const matchCourse = (t.course || '').toLowerCase().includes(q);
+        const matchCourse = groupLabel(t).toLowerCase().includes(q);
         const matchCompany = (t.companyName || '').toLowerCase().includes(q);
         if (!matchName && !matchId && !matchCourse && !matchCompany) return false;
       }
 
-      if (docFilterCourse !== 'all' && t.course !== docFilterCourse) {
+      if (!matchesGroup(t, docGroup)) {
         return false;
       }
 
@@ -959,7 +965,7 @@ export function AdminEmployees() {
 
       return true;
     });
-  }, [allTrainees, docSearch, docFilterCourse, docFilterStatus, docFilterRequirement]);
+  }, [allTrainees, docSearch, docGroup, docFilterStatus, docFilterRequirement]);
 
   const totalDocPages = Math.ceil(filteredDocTrainees.length / docMonitoringPerPage) || 1;
   const paginatedDocTrainees = useMemo(() => {
@@ -1019,7 +1025,7 @@ export function AdminEmployees() {
       instructor: 1,
       hte: 1,
     });
-  }, [search, selectedYear, selectedHte]);
+  }, [search, selectedYear, selectedHte, rosterGroup]);
 
   const getEmployeeGroup = (emp?: Employee | null) => {
     if (!emp) return 'student';
@@ -1255,7 +1261,7 @@ export function AdminEmployees() {
   const matchesEmployeeSearch = (e: Partial<Employee>, rawQuery: string) => {
     const q = rawQuery.trim().toLowerCase();
     if (!q) return true;
-    const haystack = [e.name, e.employeeId, e.email, e.course, e.companyName, e.department]
+    const haystack = [e.name, e.employeeId, e.email, e.course, e.section, e.companyName, e.department]
       .filter(Boolean)
       .join(' ')
       .toLowerCase();
@@ -1279,6 +1285,7 @@ export function AdminEmployees() {
             !isTraineeDeployed(e)) &&
           matchesYear(e) &&
           matchesHteFilter(e, selectedHte) &&
+          matchesGroup(e, rosterGroup) &&
           matchesEmployeeSearch(e, search)
       )
     ),
@@ -1293,6 +1300,7 @@ export function AdminEmployees() {
           isTraineeDeployed(e) &&
           matchesYear(e) &&
           matchesHteFilter(e, selectedHte) &&
+          matchesGroup(e, rosterGroup) &&
           matchesEmployeeSearch(e, search)
       )
     ),
@@ -1383,7 +1391,7 @@ export function AdminEmployees() {
         t.name.toLowerCase().includes(deploySearch.toLowerCase()) ||
         (t.employeeId && t.employeeId.toLowerCase().includes(deploySearch.toLowerCase())) ||
         (t.companyName && t.companyName.toLowerCase().includes(deploySearch.toLowerCase()));
-      const matchesCourse = deployCourseFilter === 'all' || t.course === deployCourseFilter;
+      const matchesCourse = matchesGroup(t, deployGroup);
       const isAssigned = isTraineeDeployed(t);
       const matchesStatus =
         deployStatusFilter === 'all' ||
@@ -1391,7 +1399,7 @@ export function AdminEmployees() {
         (deployStatusFilter === 'assigned' && isAssigned);
       return matchesSearch && matchesCourse && matchesStatus;
     });
-  }, [enrichedEmployees, deploySearch, deployCourseFilter, deployStatusFilter, selectedYear, settings?.academicYears, settings?.activeAcademicYear, allAvailableHtes]);
+  }, [enrichedEmployees, deploySearch, deployGroup, deployStatusFilter, selectedYear, settings?.academicYears, settings?.activeAcademicYear, allAvailableHtes]);
 
   const handleBatchDeploy = async () => {
     if (!deployTargetHteId || deploySelectedStudentIds.length === 0) return;
@@ -1626,6 +1634,7 @@ export function AdminEmployees() {
     setEditingAddress(false);
     setEditingPhone(false);
     setEditForm({
+      ...BLANK_FORM,
       name: emp.name || '',
       email: emp.email || '',
       contactPhone: resolveEmpPhone(emp) || '',
@@ -1638,7 +1647,6 @@ export function AdminEmployees() {
       hteId: emp.hteId || '',
       schoolName: emp.schoolName || 'Carlos Hilado Memorial State University',
       campus: emp.campus || '',
-      course: emp.course || '',
       startDate: emp.startDate || '',
       endDate: emp.endDate || '',
       requiredHours:
@@ -1712,7 +1720,6 @@ export function AdminEmployees() {
       hteId: resolvedHteId,
       schoolName: editForm.schoolName,
       campus: editForm.campus,
-      course: editForm.course,
       startDate: editForm.startDate,
       endDate: editForm.endDate,
       requiredHours: getAcademicYearRequiredHours(
@@ -2075,8 +2082,8 @@ export function AdminEmployees() {
                       <p className="text-xs font-bold text-slate-800 truncate" title={emp.department || 'College of Computer Studies'}>
                         {emp.department || 'College of Computer Studies'}
                       </p>
-                      <p className="text-[11px] text-slate-500 truncate mt-0.5" title={isInstructorGroup ? (emp.campus || 'CHMSU Campus') : (emp.course || 'BS Information Systems')}>
-                        {isInstructorGroup ? (emp.campus || 'CHMSU Campus') : (emp.course || 'BS Information Systems')}
+                      <p className="text-[11px] text-slate-500 truncate mt-0.5" title={isInstructorGroup ? (emp.campus || 'CHMSU Campus') : isHteGroup ? emp.position : groupLabel(emp)}>
+                        {isInstructorGroup ? (emp.campus || 'CHMSU Campus') : isHteGroup ? emp.position : groupLabel(emp)}
                       </p>
                     </div>
 
@@ -2462,7 +2469,7 @@ export function AdminEmployees() {
                           <p className="font-semibold text-gray-800 text-sm hover:text-blue-700">{emp.name}</p>
                           <p className="text-xs text-gray-400">{emp.employeeId || emp.email}</p>
                           <p className="text-xs text-gray-500 mt-0.5">
-                            {emp.department} • {isInstructorGroup ? (emp.campus || 'CHMSU Campus') : (emp.course || emp.position)}
+                            {emp.department} • {isInstructorGroup ? (emp.campus || 'CHMSU Campus') : isHteGroup ? emp.position : groupLabel(emp)}
                           </p>
                           {(() => {
                             const hasCustomGeo = Boolean(
@@ -2880,6 +2887,10 @@ export function AdminEmployees() {
         </button>
       </div>
 
+      {canFilterGroups && ['student', 'pending', 'all'].includes(activeCategoryTab) && (
+        <AcademicFilters rows={allTrainees} value={rosterGroup} onChange={setRosterGroup} />
+      )}
+
       {activeCategoryTab !== 'documents' && (
         <div className="space-y-2">
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
@@ -2888,7 +2899,7 @@ export function AdminEmployees() {
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search by name, ID, course, company, or department..."
+                placeholder="Search by name, ID, course, section, company, or department..."
                 className="w-full pl-9 pr-8 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white shadow-2xs"
               />
               {search && (
@@ -3145,6 +3156,12 @@ export function AdminEmployees() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
+                      {canFilterGroups && (
+                        <AcademicFilters rows={allTrainees} value={docGroup} onChange={(next) => {
+                          setDocGroup(next);
+                          setDocMonitoringPage(1);
+                        }} />
+                      )}
                       {/* Status Filter */}
                       <select
                         value={docFilterStatus}
@@ -3186,33 +3203,14 @@ export function AdminEmployees() {
                           ))}
                       </select>
 
-                      {/* Course Filter */}
-                      {availableDocCourses.length > 0 && (
-                        <select
-                          value={docFilterCourse}
-                          onChange={(e) => {
-                            setDocFilterCourse(e.target.value);
-                            setDocMonitoringPage(1);
-                          }}
-                          className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold text-gray-700 focus:outline-none focus:ring-2 focus:ring-violet-500/20 max-w-[180px]"
-                        >
-                          <option value="all">All Programs ({availableDocCourses.length})</option>
-                          {availableDocCourses.map((c) => (
-                            <option key={c} value={c}>
-                              {c}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-
-                      {(docSearch || docFilterStatus !== 'all' || docFilterRequirement !== 'all' || docFilterCourse !== 'all') && (
+                      {(docSearch || docFilterStatus !== 'all' || docFilterRequirement !== 'all' || docGroup.course || docGroup.section) && (
                         <button
                           type="button"
                           onClick={() => {
                             setDocSearch('');
                             setDocFilterStatus('all');
                             setDocFilterRequirement('all');
-                            setDocFilterCourse('all');
+                            setDocGroup(emptyGroup);
                             setDocMonitoringPage(1);
                           }}
                           className="px-3 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 rounded-xl transition-colors cursor-pointer"
@@ -3313,8 +3311,8 @@ export function AdminEmployees() {
                                 <p className="font-bold text-slate-800 text-xs truncate max-w-[160px]" title={trainee.department || 'College of Computer Studies'}>
                                   {trainee.department || 'College of Computer Studies'}
                                 </p>
-                                <p className="text-[11px] text-slate-500 truncate max-w-[160px] mt-0.5" title={trainee.course || 'BS Information Systems'}>
-                                  {trainee.course || 'BS Information Systems'}
+                                <p className="text-[11px] text-slate-500 truncate max-w-[160px] mt-0.5" title={groupLabel(trainee)}>
+                                  {groupLabel(trainee)}
                                 </p>
                               </td>
 
@@ -3578,14 +3576,14 @@ export function AdminEmployees() {
                               <FileCheck size={36} className="mx-auto mb-2 opacity-30" />
                               <p className="font-semibold text-sm text-gray-700">No trainees matched your filter</p>
                               <p className="text-xs text-gray-400 mt-1">Try resetting search keywords or changing the status filter.</p>
-                              {(docSearch || docFilterStatus !== 'all' || docFilterRequirement !== 'all' || docFilterCourse !== 'all') && (
+                              {(docSearch || docFilterStatus !== 'all' || docFilterRequirement !== 'all' || docGroup.course || docGroup.section) && (
                                 <button
                                   type="button"
                                   onClick={() => {
                                     setDocSearch('');
                                     setDocFilterStatus('all');
                                     setDocFilterRequirement('all');
-                                    setDocFilterCourse('all');
+                                    setDocGroup(emptyGroup);
                                     setDocMonitoringPage(1);
                                   }}
                                   className="mt-3 px-3 py-1.5 bg-violet-50 text-violet-700 rounded-xl text-xs font-bold hover:bg-violet-100 transition-colors"
@@ -4262,6 +4260,7 @@ export function AdminEmployees() {
                                 { label: 'School', val: selectedEmp.schoolName || 'Carlos Hilado Memorial State University' },
                                 { label: 'Campus', val: selectedEmp.campus || 'Not specified' },
                                 { label: 'Course', val: selectedEmp.course || 'Not specified' },
+                                { label: 'Section', val: selectedEmp.section || 'Not specified' },
                                 { label: 'OJT Period', val: `${selectedEmp.startDate || '—'} → ${selectedEmp.endDate || '—'}` },
                                 { label: 'Required Hours', val: `${selectedEmp.requiredHours ?? 600} hrs` },
                                 {
@@ -5301,10 +5300,7 @@ export function AdminEmployees() {
                         <label className="text-xs font-semibold text-gray-700 block mb-1">College (CHMSU)</label>
                         <select
                           value={editForm.department}
-                          onChange={(e) => {
-                            updEdit('department', e.target.value);
-                            updEdit('course', '');
-                          }}
+                          onChange={(e) => updEdit('department', e.target.value)}
                           className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-amber-500 focus:outline-none bg-white"
                         >
                           <option value="">Select College</option>
@@ -5316,25 +5312,6 @@ export function AdminEmployees() {
                         </select>
                       </div>
 
-                      {/* Program */}
-                      <div className="sm:col-span-2">
-                        <label className="text-xs font-semibold text-gray-700 block mb-1">Program (CHMSU)</label>
-                        <select
-                          value={editForm.course}
-                          onChange={(e) => updEdit('course', e.target.value)}
-                          className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-amber-500 focus:outline-none bg-white"
-                        >
-                          <option value="">Select Program</option>
-                          {getCoursesForDepartment(editForm.department, editForm.campus).map((course) => (
-                            <option key={course} value={course}>
-                              {course}
-                            </option>
-                          ))}
-                          {editForm.course && !getCoursesForDepartment(editForm.department, editForm.campus).includes(editForm.course) && (
-                            <option value={editForm.course}>{editForm.course}</option>
-                          )}
-                        </select>
-                      </div>
 
                       {/* Designated HTE / Host Training Establishment */}
                       <div className="sm:col-span-2 space-y-2 p-3.5 bg-blue-50/60 rounded-2xl border border-blue-100">
@@ -6325,17 +6302,9 @@ export function AdminEmployees() {
                         {departmentOptions.map((department) => <option key={department} value={department}>{department}</option>)}
                       </select>
                     </div>
-                    <div>
-                      <label className="text-xs font-semibold text-gray-600 block mb-1">Course</label>
-                      <select
-                        value={form.course}
-                        onChange={(e) => upd('course', e.target.value)}
-                        className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50"
-                      >
-                        <option value="">Select Course</option>
-                        {getCoursesForDepartment(form.department, form.campus).map((course) => <option key={course} value={course}>{course}</option>)}
-                      </select>
-                    </div>
+                    <AcademicFields course={form.course} section={form.section}
+                      suggestions={getCoursesForDepartment(form.department, form.campus)}
+                      onChange={upd} />
                     <div className="grid grid-cols-2 gap-2">
                       <div>
                         <label className="text-xs font-semibold text-gray-600 block mb-1">Start Date</label>
@@ -6774,16 +6743,9 @@ export function AdminEmployees() {
                     <option value="assigned">Already Assigned Trainees</option>
                   </select>
 
-                  <select
-                    value={deployCourseFilter}
-                    onChange={(e) => setDeployCourseFilter(e.target.value)}
-                    className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-blue-500 truncate"
-                  >
-                    <option value="all">All Programs / Courses</option>
-                    {departmentOptions.flatMap(d => getCoursesForDepartment(d)).map(c => (
-                      <option key={c} value={c}>{c}</option>
-                    ))}
-                  </select>
+                  {canFilterGroups && (
+                    <AcademicFilters rows={allTrainees} value={deployGroup} onChange={setDeployGroup} />
+                  )}
                 </div>
 
                 {/* Trainees List Table */}
@@ -6844,7 +6806,7 @@ export function AdminEmployees() {
                             <div className="min-w-0">
                               <p className="text-xs font-bold text-slate-900 truncate">{student.name}</p>
                               <p className="text-[11px] text-slate-500 font-mono truncate">
-                                {student.employeeId || student.email} • {student.course || student.department || 'Trainee'}
+                                {student.employeeId || student.email} • {groupLabel(student)}
                               </p>
                             </div>
                           </div>

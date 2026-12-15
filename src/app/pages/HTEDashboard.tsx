@@ -369,8 +369,7 @@ export function HTEDashboard() {
   const filteredTrainees = useMemo(() => {
     return traineeStats.filter(
       (t) =>
-        t.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (t.course && t.course.toLowerCase().includes(searchTerm.toLowerCase()))
+        t.name.toLowerCase().includes(searchTerm.toLowerCase())
     );
   }, [traineeStats, searchTerm]);
 
@@ -462,7 +461,6 @@ export function HTEDashboard() {
           ...r,
           employeeName: displayName,
           ojtCode: displayCode || 'OJT-TRAINEE',
-          course: emp?.course || 'OJT Trainee',
           department: emp?.department || 'College of Computer Studies',
           position: emp?.position || 'OJT Trainee',
           companyName: emp?.companyName || companyName || 'Host Training Establishment',
@@ -662,9 +660,6 @@ export function HTEDashboard() {
                   <td className="px-4 py-4">
                     <div className="text-xs text-slate-800 font-bold truncate max-w-[220px]" title={t.department || 'College of Computer Studies'}>
                       {t.department || 'College of Computer Studies'}
-                    </div>
-                    <div className="text-[11px] text-slate-500 font-medium truncate max-w-[220px] mt-0.5" title={t.course || 'OJT Trainee'}>
-                      {t.course || 'OJT Trainee'}
                     </div>
                   </td>
                   <td className="px-4 py-4">
@@ -866,7 +861,6 @@ export function HTEDashboard() {
                   </td>
                   <td className="px-4 py-3">
                     <div className="text-xs text-slate-800 font-medium">{log.department}</div>
-                    <div className="text-[11px] text-slate-400 font-mono">{log.course}</div>
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center justify-start">

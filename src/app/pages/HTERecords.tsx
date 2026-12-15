@@ -255,7 +255,6 @@ export function HTERecords() {
         ...r,
         studentName: displayName,
         ojtCode: displayCode || 'OJT-TRAINEE',
-        course: emp?.course || 'OJT Trainee',
         department: emp?.department || 'College of Computer Studies',
         position: emp?.position || 'OJT Trainee',
         companyName: emp?.companyName || currentCompany || 'Host Training Establishment',
@@ -270,8 +269,7 @@ export function HTERecords() {
     return enrichedRecords.filter((r) => {
       const matchesSearch =
         r.studentName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        r.ojtCode.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        r.course.toLowerCase().includes(searchTerm.toLowerCase());
+        r.ojtCode.toLowerCase().includes(searchTerm.toLowerCase());
       const matchesDate = !selectedDate || r.date === selectedDate;
       return matchesSearch && matchesDate;
     });
@@ -299,12 +297,11 @@ export function HTERecords() {
   }, [filtered, currentPage]);
 
   const handleExportCSV = () => {
-    const headers = ['Date', 'Student Name', 'OJT Code', 'Course', 'Time In', 'Time Out', 'Hours Rendered', 'Geofence Status'];
+    const headers = ['Date', 'Student Name', 'OJT Code', 'Time In', 'Time Out', 'Hours Rendered', 'Geofence Status'];
     const rows = filtered.map((r) => [
       r.date,
       `"${r.studentName}"`,
       `"${r.ojtCode}"`,
-      `"${r.course}"`,
       r.timeIn || '',
       r.timeOut || '',
       r.renderedHours,
@@ -392,7 +389,7 @@ export function HTERecords() {
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search by student name, OJT code, or course..."
+            placeholder="Search by student name or OJT code..."
             className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
         </div>
@@ -461,7 +458,6 @@ export function HTERecords() {
                   </td>
                   <td className="px-4 py-3">
                     <div className="text-xs text-slate-800 font-medium">{r.department}</div>
-                    <div className="text-[11px] text-slate-400 font-mono">{r.course}</div>
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center justify-start">

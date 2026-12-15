@@ -3374,7 +3374,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     let targetEmail = normalizedId;
 
     const EMP_AUTH_SELECT_COLS =
-      'id, employee_id, email, name, department, position, company_name, supervisor_name, school_name, campus, course, start_date, end_date, required_hours, photo, face_registered, face_descriptor, active, academic_year, instructor_id, hte_id, application_status, created_at';
+      'id, employee_id, email, name, department, position, company_name, supervisor_name, school_name, campus, course, section:registration_location->>section, start_date, end_date, required_hours, photo, face_registered, face_descriptor, active, academic_year, instructor_id, hte_id, application_status, created_at';
     const HOST_AUTH_SELECT_COLS =
       'id, name, email, company_name, position, active, is_approved, created_at';
 
@@ -3609,7 +3609,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (!cloudReady) return { authoritativeEmpty: false };
         try {
           const empCols =
-            'id, employee_id, email, name, department, position, company_name, supervisor_name, school_name, campus, course, start_date, end_date, required_hours, photo, face_registered, face_descriptor, active, academic_year, instructor_id, hte_id, application_status, created_at';
+            'id, employee_id, email, name, department, position, company_name, supervisor_name, school_name, campus, course, section:registration_location->>section, start_date, end_date, required_hours, photo, face_registered, face_descriptor, active, academic_year, instructor_id, hte_id, application_status, created_at';
           const hostCols = 'id, name, email, company_name, position, active, is_approved, created_at';
 
           const [empEmailRes, empIdRes, hostEmailRes, hostIdRes] = await Promise.allSettled([
@@ -4106,7 +4106,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       telephone: phoneVal,
       residentialAddress: resAddrVal,
       address: resAddrVal,
-      course: employeeData.course || 'N/A',
+      course: isInstructor || isHTE ? '' : employeeData.course || 'N/A',
       startDate: employeeData.startDate || new Date().toISOString().split('T')[0],
       endDate: employeeData.endDate || new Date().toISOString().split('T')[0],
       requiredHours:
@@ -4498,6 +4498,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateEmployee = async (id: string, data: Partial<Employee>): Promise<boolean> => {
+    if (currentUser?.role === 'employee' && 'section' in data) {
+      data = { ...data };
+      delete data.section;
+    }
     // 1. AUTO-RESOLVE PERMANENT HTE WORKPLACE COORDINATES FOR TRAINEES
     const targetEmp = employees.find((e) => e.id === id || e.employeeId === id);
     const isStudent = targetEmp
@@ -7801,7 +7805,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   // Accounts are global across academic years; records retain their own academic-year metadata.
-  const filteredEmployees = employees;
+  const filteredEmployees = React.useMemo(() => {
+    if (currentUser?.role !== 'hte' && currentUser?.role !== 'host') return employees;
+    return employees.map((employee) => ({ ...employee, course: '', section: undefined }));
+  }, [employees, currentUser?.role]);
   const filteredTimeRecords = timeRecords;
   const filteredGeofenceZones = geofenceZones;
   const filteredEvaluations = evaluations;

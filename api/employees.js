@@ -223,6 +223,8 @@ async function mapUpdatesToDbPayload(updates) {
     }
   }
 
+  if (typeof updates.section === 'string') locObj.section = updates.section.trim().replace(/\s+/g, ' ').slice(0, 50);
+
   const hasRegLocUpdates =
     Object.keys(locObj).length > 0 ||
     updates.registrationLocation !== undefined ||
@@ -386,6 +388,7 @@ async function syncStorageAccountsIndex() {
           if (k === 'photo' && String(v).startsWith('data:')) continue;
           if (k === 'registration_location' && v && typeof v === 'object') {
             out[k] = {
+              section: v.section,
               lat: v.lat,
               lng: v.lng,
               radius: v.radius,
@@ -628,6 +631,8 @@ export default async function handler(req, res) {
           } catch {}
         }
 
+        // Batch updates must preserve individual registration sections.
+        if (dbPayload.registration_location) delete dbPayload.registration_location.section;
         const promises = [];
         if (dbPayload.registration_location && existingRows.length > 0) {
           for (const row of existingRows) {
@@ -657,7 +662,7 @@ export default async function handler(req, res) {
           }
         } else {
           const safeBatchPayload = { ...dbPayload };
-          if (safeBatchPayload.registration_location && updates.submittedDocuments === undefined) {
+          if (safeBatchPayload.registration_location) {
             delete safeBatchPayload.registration_location;
           }
           if (uuidIds.length > 0) {
@@ -704,7 +709,10 @@ export default async function handler(req, res) {
       } else if (targetId) {
         empQuery = empQuery.eq('employee_id', String(targetId).trim());
       }
-      const { data: existingRows } = await empQuery;
+      const { data: existingRows, error: lookupError } = await empQuery;
+      if (lookupError && dbPayload.registration_location) {
+        return sendJson(res, 503, { success: false, error: 'Could not verify the registered section' });
+      }
       const existingEmp = existingRows?.[0];
       const targetEmpUuid = existingEmp?.id || (targetId && isUuid(targetId) ? targetId : null);
 
@@ -712,6 +720,8 @@ export default async function handler(req, res) {
         const curLoc = typeof existingEmp.registration_location === 'object' && existingEmp.registration_location !== null
           ? existingEmp.registration_location
           : {};
+        // Registration can fill a missing section, but profile updates cannot replace one.
+        if (curLoc.section) delete dbPayload.registration_location.section;
         const explicitDocsProvided = updates.submittedDocuments !== undefined;
         dbPayload.registration_location = {
           ...curLoc,

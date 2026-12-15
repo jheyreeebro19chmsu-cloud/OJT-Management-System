@@ -675,12 +675,12 @@ export function CHMSUEvaluationSheet({
                     {companyName || trainee.companyName || 'Host Training Establishment'}
                   </span>
                 </div>
-                <div className="flex items-baseline gap-2">
+                {role !== 'hte' && <div className="flex items-baseline gap-2">
                   <span className="font-black text-slate-800 w-32 shrink-0 print:w-26">Course &amp; Section:</span>
                   <span className="font-bold text-slate-900 border-b border-dotted border-slate-600 flex-1 pb-0.5">
-                    {trainee.course || 'BSIS 4A'}
+                    {[trainee.course, trainee.section].filter(Boolean).join(' / ') || 'N/A'}
                   </span>
-                </div>
+                </div>}
                 <div className="flex items-baseline gap-2">
                   <span className="font-black text-slate-800 w-32 shrink-0 print:w-26">Academic Year:</span>
                   <span className="font-semibold text-slate-900 border-b border-dotted border-slate-600 flex-1 pb-0.5">

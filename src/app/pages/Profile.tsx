@@ -1,3 +1,4 @@
+import { CourseField } from '../components/AcademicFields';
 import {
   User,
   Building,
@@ -174,7 +175,8 @@ export function Profile() {
     supervisorName: (currentUser as any)?.supervisorName || 'HTE Supervisor',
     schoolName: (currentUser as any)?.schoolName || 'Carlos Hilado Memorial State University',
     campus: (currentUser as any)?.campus || 'Talisay Campus',
-    course: (currentUser as any)?.course || 'BS Information Technology',
+    course: (currentUser as any)?.course || '',
+    section: (currentUser as any)?.section || '',
     startDate: (currentUser as any)?.startDate || new Date().toISOString().split('T')[0],
     endDate: (currentUser as any)?.endDate || new Date().toISOString().split('T')[0],
     requiredHours: (currentUser as any)?.requiredHours || (rawEmployee as any)?.requiredHours || 600,
@@ -436,6 +438,7 @@ export function Profile() {
 
     updateEmployee(employee.id, {
       ...form,
+      course: form.course.trim(),
       phone: form.phone,
       contactPhone: form.phone,
       telephone: form.phone,
@@ -697,17 +700,10 @@ export function Profile() {
                     {departmentOptions.map((department) => <option key={department} value={department}>{department}</option>)}
                   </select>
                 </div>
-                <div>
-                  <label className="text-xs text-gray-500 font-medium block mb-1">Course</label>
-                  <select
-                    value={form.course}
-                    onChange={(e) => setForm((p) => ({ ...p, course: e.target.value }))}
-                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  >
-                    <option value="">Select Course</option>
-                    {getCoursesForDepartment(form.department, form.campus).map((course) => <option key={course} value={course}>{course}</option>)}
-                  </select>
-                </div>
+                <CourseField course={form.course}
+                  suggestions={getCoursesForDepartment(form.department, form.campus)}
+                  onChange={(value) => setForm((p) => ({ ...p, course: value }))} />
+                <InfoRow label="Section" value={employee.section || "N/A"} />
               </div>
             ) : (
               <div>
@@ -732,7 +728,8 @@ export function Profile() {
                 <InfoRow label="Supervisor" value={employee.supervisorName} />
                 <InfoRow label="Department" value={employee.department} />
                 <InfoRow label="Campus" value={employee.campus || 'Not specified'} />
-                <InfoRow label="Course" value={employee.course} />
+                <InfoRow label="Course" value={employee.course || "N/A"} />
+                <InfoRow label="Section" value={employee.section || "N/A"} />
                 {employee.registrationAddress && (
                   <div className="flex items-start gap-2 py-2 border-b border-gray-50">
                     <MapPin size={12} className="text-blue-400 shrink-0 mt-0.5" />
@@ -1121,7 +1118,8 @@ export function Profile() {
             <InfoRow label="School" value={employee.schoolName || 'Carlos Hilado Memorial State University'} />
             <InfoRow label="Campus" value={employee.campus || 'CHMSU Campus'} />
             <InfoRow label="College" value={employee.department || 'College of Computer Studies'} />
-            <InfoRow label="Program" value={employee.course || 'Bachelor of Science in Information Systems'} />
+            <InfoRow label="Course" value={employee.course || "N/A"} />
+            <InfoRow label="Section" value={employee.section || "N/A"} />
             <InfoRow label="Required Hours" value={`${employee.requiredHours} hours`} />
           </Section>
         </motion.div>

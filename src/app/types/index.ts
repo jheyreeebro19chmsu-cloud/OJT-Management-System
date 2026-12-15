@@ -24,6 +24,7 @@ export interface Employee {
   schoolName: string;
   campus?: string;
   course: string;
+  section?: string;
   startDate: string;
   endDate: string;
   requiredHours: number;

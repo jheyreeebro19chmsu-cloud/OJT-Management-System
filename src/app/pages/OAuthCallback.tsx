@@ -339,7 +339,7 @@ export default function OAuthCallback() {
 
             if (!dbEmp && !dbHost && !serverConfirmedMissing && !hookCompletedCleanly && isSupabaseConfigured() && cleanEmail) {
               const empCols =
-                'id, employee_id, email, name, department, position, company_name, supervisor_name, school_name, campus, course, start_date, end_date, required_hours, photo, face_registered, active, academic_year, application_status, created_at';
+                'id, employee_id, email, name, department, position, company_name, supervisor_name, school_name, campus, course, section:registration_location->>section, start_date, end_date, required_hours, photo, face_registered, active, academic_year, application_status, created_at';
               const hostCols = 'id, name, email, company_name, position, active, is_approved, created_at';
               const [empByEmailRes, empByIdRes, hostByEmailRes, hostByIdRes] = await Promise.allSettled([
                 supabase.from('employees').select(empCols).eq('email', cleanEmail).limit(1),

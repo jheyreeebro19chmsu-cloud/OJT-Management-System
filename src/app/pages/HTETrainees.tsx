@@ -23,7 +23,6 @@ import { toast } from 'sonner';
 
 import { useApp } from '../store/AppContext';
 import { getPhotoUrl } from '../services/config';
-import { courseOptions } from '../data/academicOptions';
 import { getPaginationWindow } from '../utils/pagination';
 import { isInvalidHteCompany } from '../utils/hteLocation';
 
@@ -32,7 +31,6 @@ export function HTETrainees() {
   const { employees, timeRecords, currentUser, getCurrentEmployee, settings, refreshData } = useApp();
   const currentEmp = getCurrentEmployee();
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedCourse, setSelectedCourse] = useState('all');
   const [filterScope, setFilterScope] = useState<'all' | 'assigned'>('all');
   const [isSyncing, setIsSyncing] = useState(false);
   const [selectedProfileTrainee, setSelectedProfileTrainee] = useState<any | null>(null);
@@ -261,45 +259,18 @@ export function HTETrainees() {
     });
   }, [trainees, timeRecords, currentHteId, currentCompany]);
 
-  // Combined list of courses from official academic options and registered trainees
-  const allAvailableCourses = useMemo(() => {
-    const set = new Set<string>();
-    courseOptions.forEach((c) => set.add(c));
-    allOjtTrainees.forEach((t) => {
-      if (t.course) set.add(t.course);
-    });
-    return Array.from(set).sort();
-  }, [allOjtTrainees]);
-
-  // Trainee count per course for quick badge toggles
-  const courseCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    trainees.forEach((t) => {
-      if (t.course) {
-        counts[t.course] = (counts[t.course] || 0) + 1;
-      }
-    });
-    return counts;
-  }, [trainees]);
-
-  // Courses that currently have at least 1 trainee in the active scope
-  const activeCoursesWithTrainees = useMemo(() => {
-    return Object.keys(courseCounts).sort((a, b) => (courseCounts[b] || 0) - (courseCounts[a] || 0));
-  }, [courseCounts]);
 
   const filteredTrainees = useMemo(() => {
     return traineeData.filter((t) => {
       const q = searchTerm.toLowerCase();
       const matchesSearch =
         t.name.toLowerCase().includes(q) ||
-        (t.course && t.course.toLowerCase().includes(q)) ||
         (t.department && t.department.toLowerCase().includes(q)) ||
         (t.companyName && t.companyName.toLowerCase().includes(q)) ||
         (t.employeeId && t.employeeId.toLowerCase().includes(q));
-      const matchesCourse = selectedCourse === 'all' || t.course === selectedCourse;
-      return matchesSearch && matchesCourse;
+      return matchesSearch;
     });
-  }, [traineeData, searchTerm, selectedCourse]);
+  }, [traineeData, searchTerm]);
 
   // Pagination state (9 trainees per page for 3-column grid)
   const [currentPage, setCurrentPage] = useState(1);
@@ -307,7 +278,7 @@ export function HTETrainees() {
 
   React.useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, selectedCourse, filterScope]);
+  }, [searchTerm, filterScope]);
 
   const totalPages = Math.ceil(filteredTrainees.length / ITEMS_PER_PAGE) || 1;
 
@@ -387,74 +358,6 @@ export function HTETrainees() {
           </div>
         </div>
 
-        {selectedCourse !== 'all' && (
-          <div className="flex items-center gap-2 text-xs font-medium text-blue-700 bg-blue-50 px-3 py-1.5 rounded-xl border border-blue-200">
-            <span>Filter: <strong>{selectedCourse}</strong></span>
-            <button
-              onClick={() => setSelectedCourse('all')}
-              className="text-blue-500 hover:text-blue-900 font-bold ml-1 text-sm"
-              title="Reset course filter"
-            >
-              ×
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Interactive Course Toggle Bar */}
-      <div className="bg-white p-4 rounded-3xl border border-slate-200/80 shadow-xs space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-xs font-bold text-slate-700 uppercase tracking-wider">
-            <GraduationCap size={16} className="text-blue-600" />
-            <span>Toggle Trainee Courses</span>
-          </div>
-          <span className="text-xs text-slate-400">
-            Click any course to filter trainees
-          </span>
-        </div>
-
-        {/* Quick Horizontal Toggle Pills */}
-        <div className="flex flex-wrap gap-2 pt-1">
-          <button
-            onClick={() => setSelectedCourse('all')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
-              selectedCourse === 'all'
-                ? 'bg-slate-900 text-white shadow-sm'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            <span>All Courses</span>
-            <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-              selectedCourse === 'all' ? 'bg-slate-800 text-white' : 'bg-slate-200 text-slate-700'
-            }`}>
-              {trainees.length}
-            </span>
-          </button>
-
-          {activeCoursesWithTrainees.map((course) => {
-            const isSelected = selectedCourse === course;
-            const count = courseCounts[course] || 0;
-            return (
-              <button
-                key={course}
-                onClick={() => setSelectedCourse(course)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all flex items-center gap-1.5 ${
-                  isSelected
-                    ? 'bg-blue-600 text-white font-bold shadow-sm'
-                    : 'bg-slate-100 text-slate-700 hover:bg-blue-50 hover:text-blue-700'
-                }`}
-                title={course}
-              >
-                <span className="truncate max-w-[200px]">{course}</span>
-                <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                  isSelected ? 'bg-blue-700 text-white' : 'bg-slate-200 text-slate-700'
-                }`}>
-                  {count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
       </div>
 
       {/* Filter and Search Bar */}
@@ -465,28 +368,11 @@ export function HTETrainees() {
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search by student name, course, company, or ID..."
+            placeholder="Search by student name, company, or ID..."
             className="w-full pl-10 pr-4 py-3 bg-white border border-slate-200 rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-xs"
           />
         </div>
 
-        {/* Complete Course Dropdown Selection */}
-        <select
-          value={selectedCourse}
-          onChange={(e) => setSelectedCourse(e.target.value)}
-          className="px-4 py-3 bg-white border border-slate-200 rounded-2xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-xs min-w-0 max-w-sm truncate"
-          title={selectedCourse === 'all' ? 'Filter by All Courses' : selectedCourse}
-        >
-          <option value="all">All Courses ({trainees.length})</option>
-          {allAvailableCourses.map((course) => {
-            const count = courseCounts[course] || 0;
-            return (
-              <option key={course} value={course}>
-                {course} {count > 0 ? `(${count})` : ''}
-              </option>
-            );
-          })}
-        </select>
       </div>
 
       {/* Trainees Grid */}
@@ -528,9 +414,6 @@ export function HTETrainees() {
                       </span>
                     )}
                   </div>
-                  <p className="text-xs text-blue-600 font-semibold truncate mt-0.5" title={trainee.course}>
-                    {trainee.course || 'OJT Trainee'}
-                  </p>
                   <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-400 font-mono truncate">
                     <span>ID: {trainee.employeeId || trainee.id.slice(0, 8)}</span>
                     {trainee.companyName && (
@@ -596,8 +479,8 @@ export function HTETrainees() {
             </div>
             <h3 className="font-bold text-slate-800 text-base">No Trainees Deployed Yet</h3>
             <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 leading-relaxed">
-              {searchTerm || selectedCourse !== 'all'
-                ? 'Try adjusting your course or search filter.'
+              {searchTerm
+                ? 'Try adjusting your search.'
                 : `Student interns will appear here once the university OJT Instructor deploys them to ${companyName || 'your establishment'}.`}
             </p>
           </div>
@@ -717,9 +600,6 @@ export function HTETrainees() {
                     <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700">
                       {selectedProfileTrainee.employeeId || selectedProfileTrainee.id.slice(0, 8)}
                     </span>
-                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700">
-                      {selectedProfileTrainee.course || 'OJT Trainee'}
-                    </span>
                   </div>
                 </div>
               </div>
@@ -751,10 +631,6 @@ export function HTETrainees() {
                 <div>
                   <span className="text-slate-400 font-semibold block">College Department:</span>
                   <span className="font-medium text-slate-800">{selectedProfileTrainee.department || 'N/A'}</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 font-semibold block">Degree Program:</span>
-                  <span className="font-bold text-slate-900">{selectedProfileTrainee.course || 'N/A'}</span>
                 </div>
                 <div>
                   <span className="text-slate-400 font-semibold block">Academic Year:</span>

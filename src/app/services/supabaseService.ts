@@ -797,7 +797,7 @@ export async function createEmployee(employee: Omit<Employee, 'id' | 'createdAt'
     supervisor_name: resolvedSupervisor,
     school_name: employee.schoolName || 'Carlos Hilado Memorial State University',
     campus: employee.campus || 'Talisay (Main Campus)',
-    course: employee.course || 'Information Systems',
+    course: employee.course ?? 'Information Systems',
     start_date: employee.startDate || new Date().toISOString().split('T')[0],
     end_date: employee.endDate || new Date().toISOString().split('T')[0],
     required_hours: isInst || isHte
@@ -827,6 +827,7 @@ export async function createEmployee(employee: Omit<Employee, 'id' | 'createdAt'
       telephone: phoneVal,
       residentialAddress: resAddrVal,
       homeAddress: resAddrVal,
+      section: employee.section?.trim() || undefined,
       street: employee.street || null,
       barangay: employee.barangay || null,
       city: employee.city || null,
@@ -1069,6 +1070,7 @@ export async function updateEmployee(id: string, updates: Partial<Employee>): Pr
     updates.telephone !== undefined ||
     updates.residentialAddress !== undefined ||
     updates.address !== undefined ||
+    updates.section !== undefined ||
     updates.street !== undefined ||
     updates.barangay !== undefined ||
     updates.city !== undefined ||
@@ -1144,6 +1146,7 @@ export async function updateEmployee(id: string, updates: Partial<Employee>): Pr
       updatedRegLoc.residentialAddress = aVal;
       updatedRegLoc.homeAddress = aVal;
     }
+    if (updates.section !== undefined && !existingRegLoc.section) updatedRegLoc.section = updates.section.trim();
     if (updates.street !== undefined) updatedRegLoc.street = updates.street;
     if (updates.barangay !== undefined) updatedRegLoc.barangay = updates.barangay;
     if (updates.city !== undefined) updatedRegLoc.city = updates.city;
@@ -4086,6 +4089,7 @@ export function transformSupabaseEmployee(data: any): Employee {
     schoolName: data.school_name,
     campus: data.campus,
     course: data.course,
+    section: regLoc?.section ?? data.section,
     startDate: data.start_date,
     endDate: data.end_date,
     requiredHours: isTraineeAccount

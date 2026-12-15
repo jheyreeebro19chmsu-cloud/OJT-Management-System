@@ -132,7 +132,6 @@ export function HTEEvaluations() {
   const [editEvalId, setEditEvalId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'list' | 'form' | 'view'>('list');
   const [searchTerm, setSearchTerm] = useState('');
-  const [filterCourse, setFilterCourse] = useState('all');
   const [selectedAcademicYear, setSelectedAcademicYear] = useState<string>('all');
   const [isSyncing, setIsSyncing] = useState(false);
 
@@ -617,21 +616,14 @@ export function HTEEvaluations() {
     return empStatsMap.get(empId) || { totalHours: 0, present: 0, late: 0, totalDays: 0 };
   };
 
-  const courses = useMemo(() => {
-    const set = new Set(activeTrainees.map((e) => e.course).filter(Boolean));
-    return Array.from(set);
-  }, [activeTrainees]);
-
   const filteredTrainees = useMemo(() => {
     return activeTrainees.filter((e) => {
       const matchSearch =
         e.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (e.employeeId && e.employeeId.toLowerCase().includes(searchTerm.toLowerCase())) ||
-        (e.course && e.course.toLowerCase().includes(searchTerm.toLowerCase()));
-      const matchCourse = filterCourse === 'all' || e.course === filterCourse;
-      return matchSearch && matchCourse;
+        (e.employeeId && e.employeeId.toLowerCase().includes(searchTerm.toLowerCase()));
+      return matchSearch;
     });
-  }, [activeTrainees, searchTerm, filterCourse]);
+  }, [activeTrainees, searchTerm]);
 
   // Pagination state (10 interns per page)
   const [currentPage, setCurrentPage] = useState(1);
@@ -639,7 +631,7 @@ export function HTEEvaluations() {
 
   React.useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, filterCourse, selectedAcademicYear]);
+  }, [searchTerm, selectedAcademicYear]);
 
   const totalPages = Math.ceil(filteredTrainees.length / ITEMS_PER_PAGE) || 1;
 
@@ -784,25 +776,11 @@ export function HTEEvaluations() {
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search student intern by name, ID, or course..."
+            placeholder="Search student intern by name or ID..."
             className="w-full pl-10 pr-4 py-3 bg-white border border-slate-200 rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-xs"
           />
         </div>
 
-        {courses.length > 0 && (
-          <select
-            value={filterCourse}
-            onChange={(e) => setFilterCourse(e.target.value)}
-            className="px-4 py-3 bg-white border border-slate-200 rounded-2xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-xs cursor-pointer"
-          >
-            <option value="all">All Programs</option>
-            {courses.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-        )}
       </div>
 
       {/* Trainees Evaluation Table */}
@@ -862,7 +840,6 @@ export function HTEEvaluations() {
 
                     <td className="px-4 py-3">
                       <div className="text-xs text-slate-800 font-medium">{emp.department || 'College of Computer Studies'}</div>
-                      <div className="text-[11px] text-slate-400 font-mono">{emp.course || 'OJT Trainee'}</div>
                     </td>
 
                     <td className="px-4 py-3">
