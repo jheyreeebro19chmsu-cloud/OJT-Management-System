@@ -24,10 +24,12 @@ def main():
     buckets_url = f"{supabase_url.rstrip('/')}/storage/v1/bucket"
     bucket_url = f"{buckets_url}/{bucket_id}"
     headers = {
-        'Authorization': f'Bearer {service_key}',
         'apikey': service_key,
         'Content-Type': 'application/json'
     }
+
+    if not service_key.startswith('sb_secret_'):
+        headers['Authorization'] = f'Bearer {service_key}'
 
     # Check if the bucket already exists (GET /storage/v1/bucket/{id})
     try:

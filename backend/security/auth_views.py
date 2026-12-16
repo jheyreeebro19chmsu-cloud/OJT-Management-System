@@ -1068,7 +1068,7 @@ def server_create_employee(request: HttpRequest) -> JsonResponse:
 
             # Determine Supabase config
             supabase_url = getattr(settings, 'SUPABASE_URL', None) or os.environ.get('VITE_SUPABASE_URL') or os.environ.get('SUPABASE_URL')
-            supabase_key = os.environ.get('SUPABASE_SERVICE_ROLE_KEY') or getattr(settings, 'SUPABASE_SERVICE_ROLE_KEY', None) or os.environ.get('VITE_SUPABASE_SERVICE_ROLE_KEY')
+            supabase_key = os.environ.get('SUPABASE_SERVICE_ROLE_KEY') or getattr(settings, 'SUPABASE_SERVICE_ROLE_KEY', None)
 
             if not supabase_url or not supabase_key:
                 return JsonResponse({'error': 'Supabase URL or Service Role Key not configured on server'}, status=500)
@@ -1127,11 +1127,12 @@ def server_create_employee(request: HttpRequest) -> JsonResponse:
             url = supabase_url.rstrip('/') + '/rest/v1/employees'
             headers = {
                 'apikey': supabase_key,
-                'Authorization': f'Bearer {supabase_key}',
                 'Content-Type': 'application/json',
                 'Prefer': 'return=representation,resolution=merge-duplicates'
             }
 
+            if not supabase_key.startswith('sb_secret_'):
+                headers['Authorization'] = f'Bearer {supabase_key}'
             r = requests.post(url, headers=headers, json=[payload], timeout=10)
 
             try:
@@ -1422,13 +1423,15 @@ def reset_password(request: HttpRequest) -> JsonResponse:
 
         # Optionally update Supabase via service role key
         supabase_url = getattr(settings, 'SUPABASE_URL', None) or getattr(settings, 'VITE_SUPABASE_URL', None) or None
-        supabase_key = os.environ.get('SUPABASE_SERVICE_ROLE_KEY') or os.environ.get('VITE_SUPABASE_SERVICE_ROLE_KEY')
+        supabase_key = os.environ.get('SUPABASE_SERVICE_ROLE_KEY')
         sup_response = None
         if supabase_url and supabase_key:
             try:
                 # Find Supabase user by email
                 users_url = supabase_url.rstrip('/') + '/auth/v1/admin/users'
-                headers = {'Authorization': f'Bearer {supabase_key}', 'apikey': supabase_key, 'Content-Type': 'application/json'}
+                headers = {'apikey': supabase_key, 'Content-Type': 'application/json'}
+                if not supabase_key.startswith('sb_secret_'):
+                    headers['Authorization'] = f'Bearer {supabase_key}'
                 params = {'email': email}
                 r = requests.get(users_url, headers=headers, params=params, timeout=6)
                 if r.status_code == 200:

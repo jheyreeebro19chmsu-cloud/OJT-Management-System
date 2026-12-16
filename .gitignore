@@ -84,3 +84,4 @@ supabase/.env
 .cache/
 .tmp/
 temp/
+.vercel

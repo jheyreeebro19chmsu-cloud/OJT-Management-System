@@ -411,7 +411,9 @@ def register_face(request: HttpRequest) -> JsonResponse:
                 img_bytes = f.read()
             # Use PUT to upload the object
             req = urllib.request.Request(upload_url, data=img_bytes, method='PUT')
-            req.add_header('Authorization', f'Bearer {supabase_key}')
+            req.add_header('apikey', supabase_key)
+            if not supabase_key.startswith('sb_secret_'):
+                req.add_header('Authorization', f'Bearer {supabase_key}')
             req.add_header('Content-Type', f'image/{registration.image_format or "jpeg"}')
             try:
                 with urllib.request.urlopen(req, timeout=30) as resp:
@@ -577,7 +579,9 @@ def enroll_face(request: HttpRequest) -> JsonResponse:
                 with open(reg.image.path, 'rb') as f:
                     img_bytes = f.read()
                 req = urllib.request.Request(upload_url, data=img_bytes, method='PUT')
-                req.add_header('Authorization', f'Bearer {supabase_key}')
+                req.add_header('apikey', supabase_key)
+                if not supabase_key.startswith('sb_secret_'):
+                    req.add_header('Authorization', f'Bearer {supabase_key}')
                 req.add_header('Content-Type', f'image/{reg.image_format or "jpeg"}')
                 try:
                     with urllib.request.urlopen(req, timeout=30) as resp:

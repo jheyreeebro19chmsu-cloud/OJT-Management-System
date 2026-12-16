@@ -4,7 +4,7 @@
   "version": "0.0.1",
   "type": "module",
   "scripts": {
-    "prebuild": "node scripts/download-face-api.cjs",
+    "prebuild": "node scripts/check-production-keys.mjs && node scripts/download-face-api.cjs",
     "build": "vite build",
     "dev": "vite",
     "start": "node server.js",
