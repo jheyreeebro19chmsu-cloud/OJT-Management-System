@@ -16,6 +16,7 @@ import {
   Send,
   ShieldCheck,
   Lock,
+  ChevronDown,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
@@ -1153,39 +1154,70 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
           </div>
         </div>
 
-        {/* Multi-Month Quick Switcher (Preserves Separate Monthly Records while Consolidating Grand Total) */}
-        {consolidatedAllMonths.monthlySummaries.length > 0 && (
-          <div className="flex items-center gap-2 flex-wrap px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs">
-            <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
-              Monthly OJT Breakdown:
-            </span>
-            {consolidatedAllMonths.monthlySummaries.map((m) => {
-              const isCurrent = m.year === selectedYear && m.month === selectedMonth;
-              return (
-                <button
-                  key={m.monthKey}
-                  type="button"
-                  onClick={() => {
-                    setSelectedYearState(m.year);
-                    setSelectedMonthState(m.month);
-                    onMonthYearChange?.(m.month, m.year);
-                  }}
-                  className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer border ${
-                    isCurrent
-                      ? 'bg-blue-700 text-white border-blue-700 shadow-xs'
-                      : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300 hover:text-blue-700'
-                  }`}
+        {/* Multi-Month Dropdown Switcher (Preserves Separate Monthly Records while Consolidating Grand Total) */}
+        {consolidatedAllMonths.monthlySummaries.length > 0 && (() => {
+          const activeMonthKey = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
+          const hasActiveInList = consolidatedAllMonths.monthlySummaries.some(
+            (m) => m.monthKey === activeMonthKey
+          );
+          return (
+            <div className="flex items-center justify-between gap-3 flex-wrap px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs">
+              <div className="flex items-center gap-2.5 flex-wrap flex-1 min-w-[240px]">
+                <label
+                  htmlFor="monthly-ojt-breakdown-select"
+                  className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 whitespace-nowrap"
                 >
-                  {m.label}: {formatHoursDisplay(m.totalHours)} hrs ({m.renderedDays}d)
-                </button>
-              );
-            })}
-            <span className="ml-auto text-[11px] font-extrabold text-emerald-700">
-              Total Consolidated: {formatHoursDisplay(consolidatedAllMonths.cumulativeHours)} /{' '}
-              {Number(selectedEmployee?.requiredHours) > 0 ? Number(selectedEmployee?.requiredHours) : 600} hrs
-            </span>
-          </div>
-        )}
+                  Monthly OJT Breakdown:
+                </label>
+                <div className="relative min-w-[240px] sm:min-w-[280px]">
+                  <Calendar
+                    size={13}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-blue-700 pointer-events-none"
+                  />
+                  <select
+                    id="monthly-ojt-breakdown-select"
+                    value={activeMonthKey}
+                    onChange={(e) => {
+                      const [yrStr, moStr] = e.target.value.split('-');
+                      const yr = Number(yrStr);
+                      const mo = Number(moStr);
+                      if (Number.isFinite(yr) && Number.isFinite(mo) && mo >= 1 && mo <= 12) {
+                        setSelectedYearState(yr);
+                        setSelectedMonthState(mo);
+                        onMonthYearChange?.(mo, yr);
+                      }
+                    }}
+                    className="w-full appearance-none pl-8 pr-8 py-1.5 rounded-xl bg-white border border-blue-200 hover:border-blue-400 focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20 focus:outline-none text-[11px] font-bold text-slate-800 shadow-2xs transition-all cursor-pointer"
+                  >
+                    {!hasActiveInList && (
+                      <option value={activeMonthKey}>
+                        {MONTH_NAMES[selectedMonth - 1]} {selectedYear}: {formatHoursDisplay(totalMonthlyHours)} hrs ({totalRenderedDays}d)
+                      </option>
+                    )}
+                    {consolidatedAllMonths.monthlySummaries.map((m) => (
+                      <option key={m.monthKey} value={m.monthKey}>
+                        {m.label}: {formatHoursDisplay(m.totalHours)} hrs ({m.renderedDays}d)
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown
+                    size={14}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none"
+                  />
+                </div>
+                <span className="text-[10px] font-semibold text-slate-500">
+                  ({consolidatedAllMonths.monthlySummaries.length} recorded month
+                  {consolidatedAllMonths.monthlySummaries.length === 1 ? '' : 's'})
+                </span>
+              </div>
+
+              <span className="text-[11px] font-extrabold text-emerald-700 whitespace-nowrap">
+                Total Consolidated: {formatHoursDisplay(consolidatedAllMonths.cumulativeHours)} /{' '}
+                {Number(selectedEmployee?.requiredHours) > 0 ? Number(selectedEmployee?.requiredHours) : 600} hrs
+              </span>
+            </div>
+          );
+        })()}
       </div>
 
       {/* =========================================================
