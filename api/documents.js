@@ -1,7 +1,8 @@
+import { attendanceAccess, inScope, readDtrStore, scopedDtr } from '../utils/dtrAccess.js';
 import { createClient } from '@supabase/supabase-js';
 
 const SUPABASE_URL = process.env.VITE_SUPABASE_URL || 'https://wooighmdckuoebsuegzz.supabase.co';
-const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Indvb2lnaG1kY2t1b2Vic3VlZ3p6Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc3MjY5MTgwNywiZXhwIjoyMDg4MjY3ODA3fQ.isLQcKDpXplyE9YDjgub4UOhnfBorngVvVRALuQ8aJA';
+const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
 const supabase = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
   auth: { autoRefreshToken: false, persistSession: false },
@@ -331,13 +332,14 @@ export default async function handler(req, res) {
       if (action === 'get-bootstrap-stores') {
         const forceFresh = query.fresh === '1' || query.fresh === 'true';
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+        const access = await attendanceAccess(req);
         const [traineeDocuments, requirements, monitoringReports, evaluations, announcements, dttr, academicSettings] = await Promise.all([
           readSettingsJsonFast('trainee_documents_store.json', {}, forceFresh),
           readSettingsJsonFast('requirements_store.json', [], forceFresh),
           readSettingsJsonFast('monitoring_reports_store.json', []),
           readSettingsJsonFast('evaluations_store.json', []),
           readSettingsJsonFast('announcements_store.json', [], forceFresh),
-          readSettingsJsonFast('dttr_store.json', { monthlyDttrs: [], timeRecords: [] }),
+          access ? readDtrStore(supabase).then(store => scopedDtr(store, access)) : null,
           readSettingsJsonFast('academic_settings_store.json', null),
         ]);
         return sendJson(res, 200, {
@@ -406,31 +408,9 @@ export default async function handler(req, res) {
       // Action: Retrieve DTTR (Monthly DTTR Tasks + Attendance Time Records)
       if (action === 'get-dttr') {
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
-        let parsed = _settingsStoreCache.get('dttr_store.json')?.data;
-        if (!parsed) {
-          try {
-            const { data: signed } = await supabase.storage
-              .from('face-photos')
-              .createSignedUrl('settings/dttr_store.json', 60);
-            if (signed?.signedUrl) {
-              const r = await fetch(`${signed.signedUrl}&t=${Date.now()}`, { cache: 'no-store' });
-              if (r.ok) {
-                parsed = await r.json();
-                if (parsed && typeof parsed === 'object') {
-                  setSettingsCache('dttr_store.json', parsed, 15000);
-                }
-              }
-            }
-          } catch {}
-        }
-        if (!parsed) {
-          parsed = await readSettingsJsonFast('dttr_store.json', { monthlyDttrs: [], timeRecords: [] }, true);
-        }
-        return sendJson(
-          res,
-          200,
-          parsed && typeof parsed === 'object' ? parsed : { monthlyDttrs: [], timeRecords: [] }
-        );
+        const access = await attendanceAccess(req);
+        if (!access) return sendJson(res, 401, { error: 'Attendance session required' });
+        return sendJson(res, 200, scopedDtr(await readDtrStore(supabase), access));
       }
 
       // Action: Retrieve Announcements Store
@@ -977,35 +957,13 @@ export default async function handler(req, res) {
       // Support server-side save of DTTR (Monthly DTTR Tasks + Attendance Time Records) with fast atomic delta merge
       if (body.action === 'save-dttr') {
         try {
-          let existingStore = _settingsStoreCache.get('dttr_store.json')?.data || null;
-          if (!existingStore) {
-            try {
-              const { data: signed } = await supabase.storage
-                .from('face-photos')
-                .createSignedUrl('settings/dttr_store.json', 60);
-              if (signed?.signedUrl) {
-                const freshRes = await fetch(`${signed.signedUrl}&t=${Date.now()}`, { cache: 'no-store' });
-                if (freshRes.ok) {
-                  const parsed = await freshRes.json();
-                  if (parsed && typeof parsed === 'object') existingStore = parsed;
-                }
-              }
-            } catch { }
+          const access = await attendanceAccess(req);
+          if (!access) return sendJson(res, 401, { error: 'Attendance session required' });
+          const incoming = [...(body.monthlyDttrs || []), ...(body.timeRecords || [])];
+          if (!access.writable.size || incoming.some(r => !inScope(r, access.writable))) {
+            return sendJson(res, 403, { error: 'Attendance write denied' });
           }
-          if (!existingStore) {
-            try {
-              const { data: dlBlob, error: dlErr } = await supabase.storage
-                .from('face-photos')
-                .download('settings/dttr_store.json');
-              if (!dlErr && dlBlob) {
-                const parsed = JSON.parse(await dlBlob.text());
-                if (parsed && typeof parsed === 'object') existingStore = parsed;
-              }
-            } catch { }
-          }
-          if (!existingStore || typeof existingStore !== 'object') {
-            existingStore = { monthlyDttrs: [], timeRecords: [] };
-          }
+          const existingStore = await readDtrStore(supabase);
 
           // Merge monthlyDttrs by canonical employeeId_year_month key so single-record task sends never clobber other trainees
           const dttrMap = new Map();
@@ -1173,17 +1131,17 @@ export default async function handler(req, res) {
             timeRecords: slimTimeRecords,
             updatedAt: new Date().toISOString(),
           };
-          setSettingsCache('dttr_store.json', payload, 60000);
+
           const jsonStr = JSON.stringify(payload);
           const buffer = Buffer.from(jsonStr, 'utf8');
-          let { error: upErr } = await supabase.storage.from('face-photos').upload('settings/dttr_store.json', buffer, {
+          let { error: upErr } = await supabase.storage.from('dtr-private').upload('settings/dttr_store.json', buffer, {
             contentType: 'application/json',
             cacheControl: '0',
             upsert: true,
           });
           if (upErr) {
             await new Promise((r) => setTimeout(r, 600));
-            const retry = await supabase.storage.from('face-photos').upload('settings/dttr_store.json', buffer, {
+            const retry = await supabase.storage.from('dtr-private').upload('settings/dttr_store.json', buffer, {
               contentType: 'application/json',
               cacheControl: '0',
               upsert: true,
@@ -1192,13 +1150,7 @@ export default async function handler(req, res) {
           }
           if (upErr) {
             console.warn('api/documents save-dttr storage transient notice:', upErr.message);
-            return sendJson(res, 200, {
-              success: true,
-              deferred: true,
-              warning: upErr.message,
-              monthlyDttrsCount: monthlyDttrs.length,
-              timeRecordsCount: slimTimeRecords.length,
-            });
+            return sendJson(res, 503, { error: 'DTR snapshot unavailable' });
           }
           return sendJson(res, 200, {
             success: true,
@@ -1207,7 +1159,7 @@ export default async function handler(req, res) {
           });
         } catch (err) {
           console.warn('api/documents save-dttr exception:', err?.message || err);
-          return sendJson(res, 200, { success: true, deferred: true, warning: err?.message || 'Deferred DTTR sync' });
+          return sendJson(res, 503, { error: 'DTR snapshot unavailable' });
         }
       }
 

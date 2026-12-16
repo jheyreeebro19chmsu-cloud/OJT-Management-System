@@ -194,7 +194,7 @@ export async function fetchBootstrapStores(): Promise<{
 
   _storesBootstrapInflight = (async () => {
     try {
-      const res = await fetch('/api/documents?action=get-bootstrap-stores');
+      const res = await fetch('/api/documents?action=get-bootstrap-stores', { headers: await attendanceHeaders() });
       if (res.ok) {
         const raw = await res.json();
         if (raw && typeof raw === 'object') {
@@ -468,7 +468,9 @@ function ensureLiveSyncChannels() {
 export function broadcastLiveEvent(type: LiveSyncEventType, payload: any): void {
   if (typeof window === 'undefined') return;
   ensureLiveSyncChannels();
-  const message = { type, payload, senderId: LIVE_CLIENT_ID, ts: Date.now() };
+  // Public broadcasts only invalidate attendance. Recipients reload through their own session.
+  const shared = type === 'task_updated' || type === 'attendance_updated' ? {} : payload;
+  const message = { type, payload: shared, senderId: LIVE_CLIENT_ID, ts: Date.now() };
 
   // 0. Instant same-tab DOM event for live DTTR / Attendance views (<1ms)
   if (type === 'task_updated' && payload) {
@@ -1684,6 +1686,7 @@ export async function fetchTimeRecords(force = false): Promise<TimeRecord[]> {
           const timer = setTimeout(() => controller.abort(), 5500);
           const url = force ? `/api/time-records?_t=${Date.now()}` : '/api/time-records';
           const res = await fetch(url, {
+            headers: await attendanceHeaders(),
             signal: controller.signal,
             ...(force ? { cache: 'no-store' } : {}),
           });
@@ -1819,6 +1822,7 @@ export async function fetchTimeRecordsForEmployee(
           const bust = options?.force ? `&_t=${Date.now()}` : '';
           const url = `/api/time-records?employeeIds=${encodeURIComponent(allIds.join(','))}&limit=500${bust}`;
           const res = await fetch(url, {
+            headers: await attendanceHeaders(),
             signal: controller.signal,
             ...(options?.force ? { cache: 'no-store' } : {}),
           });
@@ -1977,7 +1981,7 @@ async function _createTimeRecordImpl(record: Omit<TimeRecord, 'id'>): Promise<Ti
       const timer = setTimeout(() => controller.abort(), 4000);
       const apiRes = await fetch('/api/time-records', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...await attendanceHeaders(), 'Content-Type': 'application/json' },
         body: JSON.stringify(record),
         signal: controller.signal,
       });
@@ -2210,7 +2214,7 @@ async function _updateTimeRecordImpl(id: string, updates: Partial<TimeRecord>): 
       };
       const apiRes = await fetch('/api/time-records', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...await attendanceHeaders(), 'Content-Type': 'application/json' },
         body: JSON.stringify(endpointPayload),
       });
       if (apiRes.ok) {
@@ -4401,7 +4405,7 @@ export async function upsertTimeRecords(records: TimeRecord[]): Promise<boolean>
     const timer = setTimeout(() => controller.abort(), 8000);
     const res = await fetch('/api/time-records', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...await attendanceHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ records }),
       signal: controller.signal,
     });
@@ -5467,32 +5471,12 @@ export async function fetchDttrStoreFromStorage(force = false): Promise<{
     try {
       const bust = force ? `&_t=${Date.now()}` : '';
       const apiRes = await fetch(`/api/documents?action=get-dttr${bust}`, {
+        headers: await attendanceHeaders(),
         ...(force ? { cache: 'no-store' } : {}),
         signal: AbortSignal.timeout ? AbortSignal.timeout(4500) : undefined,
       });
       if (apiRes.ok) {
         const data = await apiRes.json();
-        if (data && typeof data === 'object') {
-          const out = {
-            monthlyDttrs: Array.isArray(data.monthlyDttrs) ? mergeMonthlyDttrsList(data.monthlyDttrs) : [],
-            timeRecords: Array.isArray(data.timeRecords) ? data.timeRecords : [],
-          };
-          _dttrFetchCache = { data: out, expiresAt: Date.now() + 4000, inflight: null };
-          return out;
-        }
-      }
-    } catch {}
-
-    try {
-      const pubUrl = force
-        ? `https://wooighmdckuoebsuegzz.supabase.co/storage/v1/object/public/face-photos/settings/dttr_store.json?t=${Date.now()}`
-        : 'https://wooighmdckuoebsuegzz.supabase.co/storage/v1/object/public/face-photos/settings/dttr_store.json';
-      const pubRes = await fetch(pubUrl, {
-        ...(force ? { cache: 'no-store' } : {}),
-        signal: AbortSignal.timeout ? AbortSignal.timeout(4500) : undefined,
-      });
-      if (pubRes.ok) {
-        const data = await pubRes.json();
         if (data && typeof data === 'object') {
           const out = {
             monthlyDttrs: Array.isArray(data.monthlyDttrs) ? mergeMonthlyDttrsList(data.monthlyDttrs) : [],
@@ -5524,20 +5508,16 @@ export async function saveDttrStoreToStorage(payload: {
   _dttrFetchCache = { data: null, expiresAt: 0, inflight: null };
   _allTimeRecordsCache = { data: null, expiresAt: 0, inflight: null };
   _empTimeRecordsCache.clear();
-  broadcastLiveEvent('task_updated', {
-    monthlyDttrs: payload.monthlyDttrs,
-    timeRecords: payload.timeRecords,
-  });
+  broadcastLiveEvent('task_updated', payload);
 
   // Serialize server delta writes so concurrent task + timeRecord updates never race or pre-fetch full store
   const runSave = async (): Promise<boolean> => {
-    let apiNotMounted = false;
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 7500);
       const apiRes = await fetch('/api/documents', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...await attendanceHeaders(), 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'save-dttr',
           monthlyDttrs: payload.monthlyDttrs,
@@ -5546,36 +5526,7 @@ export async function saveDttrStoreToStorage(payload: {
         signal: controller.signal,
       });
       clearTimeout(timer);
-      if (apiRes.status === 404) {
-        apiNotMounted = true;
-      } else {
-        return apiRes.ok;
-      }
-    } catch {
-      // Do not hammer browser Storage upload with a second 544 when production /api/documents timed out
-      return false;
-    }
-
-    // Fallback ONLY when running standalone local Vite dev without /api serverless routes (404)
-    if (!apiNotMounted || !isSupabaseConfigured()) return false;
-    try {
-      const existing = await fetchDttrStoreFromStorage();
-      const mergedMonthly = payload.monthlyDttrs
-        ? mergeMonthlyDttrsList(payload.monthlyDttrs, existing.monthlyDttrs)
-        : existing.monthlyDttrs;
-      const mergedTimeRecords = payload.timeRecords
-        ? [...payload.timeRecords, ...(existing.timeRecords || [])].slice(0, 1500)
-        : existing.timeRecords || [];
-      const blob = new Blob(
-        [JSON.stringify({ monthlyDttrs: mergedMonthly, timeRecords: mergedTimeRecords, updatedAt: new Date().toISOString() })],
-        { type: 'application/json' }
-      );
-      const { error } = await supabase.storage.from('face-photos').upload('settings/dttr_store.json', blob, {
-        contentType: 'application/json',
-        cacheControl: '60',
-        upsert: true,
-      });
-      return !error;
+      return apiRes.ok;
     } catch {
       return false;
     }
@@ -5583,4 +5534,16 @@ export async function saveDttrStoreToStorage(payload: {
 
   _dttrSaveChain = _dttrSaveChain.then(runSave, runSave);
   return _dttrSaveChain;
+}
+async function attendanceHeaders(): Promise<Record<string, string>> {
+  const { data } = await supabase.auth.getSession();
+  return data.session ? { Authorization: 'Bearer ' + data.session.access_token } : {};
+}
+
+export function clearAttendanceCaches() {
+  _storesBootstrapInflight = null;
+  _storesBootstrapCache = { data: null, expiresAt: 0 };
+  _allTimeRecordsCache = { data: null, expiresAt: 0, inflight: null };
+  _dttrFetchCache = { data: null, expiresAt: 0, inflight: null };
+  _empTimeRecordsCache.clear();
 }

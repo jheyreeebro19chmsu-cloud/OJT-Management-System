@@ -1,10 +1,11 @@
+import { attendanceAccess, inScope, readDtrStore } from '../utils/dtrAccess.js';
 import { calculate4SlotHours, parseTimeToMinutes } from '../src/app/utils/dtrTime.js';
 import { createClient } from '@supabase/supabase-js';
 
 const SUPABASE_URL = process.env.VITE_SUPABASE_URL || 'https://wooighmdckuoebsuegzz.supabase.co';
-const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Indvb2lnaG1kY2t1b2Vic3VlZ3p6Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc3MjY5MTgwNywiZXhwIjoyMDg4MjY3ODA3fQ.isLQcKDpXplyE9YDjgub4UOhnfBorngVvVRALuQ8aJA';
+const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-const supabase = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
+const supabase = SERVICE_ROLE_KEY && createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
   auth: { autoRefreshToken: false, persistSession: false },
 });
 
@@ -242,28 +243,7 @@ function transformToDbPayload(r) {
 async function mirrorSavedRecordsToDttrStore(savedRecords) {
   if (!Array.isArray(savedRecords) || savedRecords.length === 0) return;
   try {
-    let existingStore = { monthlyDttrs: [], timeRecords: [] };
-    try {
-      const { data: signed } = await supabase.storage
-        .from('face-photos')
-        .createSignedUrl('settings/dttr_store.json', 60);
-      if (signed?.signedUrl) {
-        const freshRes = await fetch(`${signed.signedUrl}&t=${Date.now()}`, { cache: 'no-store' });
-        if (freshRes.ok) {
-          const parsed = await freshRes.json();
-          if (parsed && typeof parsed === 'object') existingStore = parsed;
-        }
-      } else {
-        const { data: dlBlob, error: dlErr } = await supabase.storage
-          .from('face-photos')
-          .download('settings/dttr_store.json');
-        if (!dlErr && dlBlob) {
-          const parsed = JSON.parse(await dlBlob.text());
-          if (parsed && typeof parsed === 'object') existingStore = parsed;
-        }
-      }
-    } catch {}
-
+    const existingStore = await readDtrStore(supabase);
     const pickSlot = (nv, ov, bridge) => {
       if (ov && ov !== bridge && (!nv || nv === bridge)) return ov;
       return nv || ov;
@@ -375,36 +355,13 @@ async function mirrorSavedRecordsToDttrStore(savedRecords) {
       }),
       'utf8'
     );
-    await supabase.storage.from('face-photos').upload('settings/dttr_store.json', storeBuf, {
+    await supabase.storage.from('dtr-private').upload('settings/dttr_store.json', storeBuf, {
       contentType: 'application/json',
       cacheControl: '0',
       upsert: true,
     });
   } catch (e) {
     console.warn('api/time-records dttr_store mirror notice:', e?.message || e);
-  }
-}
-
-let _unfilteredTimeRecordsCache = { data: null, expiresAt: 0 };
-
-async function readPublicCdnDttrRecords(uniqueEmpIds = []) {
-  try {
-    const base = SUPABASE_URL.replace(/\/$/, '');
-    const res = await fetch(`${base}/storage/v1/object/public/face-photos/settings/dttr_store.json?t=${Date.now()}`, {
-      cache: 'no-store',
-      headers: { Accept: 'application/json' },
-    });
-    if (!res.ok) return [];
-    const parsed = await res.json();
-    const list = Array.isArray(parsed?.timeRecords) ? parsed.timeRecords : [];
-    if (uniqueEmpIds.length === 0) return list.slice(0, 400);
-    const idSet = new Set(uniqueEmpIds.map((id) => String(id).toLowerCase()));
-    return list.filter((r) => {
-      const eid = String(r?.employeeId || r?.employee_id || '').toLowerCase();
-      return eid && idSet.has(eid);
-    });
-  } catch {
-    return [];
   }
 }
 
@@ -419,6 +376,10 @@ export default async function handler(req, res) {
   }
 
   try {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const access = await attendanceAccess(req);
+    if (!access) return sendJson(res, 401, { error: 'Attendance session required' });
+    const supabase = access.client;
     // ─── GET: Fetch Time Records ──────────────────────────────────────────────
     if (req.method === 'GET') {
       const queryParams = parseQuery(req);
@@ -433,16 +394,6 @@ export default async function handler(req, res) {
       }
       if (queryParams.altIds) {
         empIds.push(...queryParams.altIds.split(',').map((s) => s.trim()).filter(Boolean));
-      }
-
-      if (
-        empIds.length === 0 &&
-        !queryParams.month &&
-        !includePhotos &&
-        _unfilteredTimeRecordsCache.data &&
-        _unfilteredTimeRecordsCache.expiresAt > Date.now()
-      ) {
-        return sendJson(res, 200, _unfilteredTimeRecordsCache.data);
       }
 
       let uniqueEmpIds = [];
@@ -503,26 +454,20 @@ export default async function handler(req, res) {
         }
         if (error) {
           console.warn('api/time-records query note:', error.message);
-          const cdnFallback = await readPublicCdnDttrRecords(uniqueEmpIds);
-          return sendJson(res, 200, cdnFallback.map(enrichRecordWithSlots));
+          return sendJson(res, 503, { error: 'Attendance unavailable' });
         }
         data = queryRes?.data || [];
       } catch (tErr) {
         console.warn('api/time-records timeout/failure:', tErr.message);
-        const cdnFallback = await readPublicCdnDttrRecords(uniqueEmpIds);
-        return sendJson(res, 200, cdnFallback.map(enrichRecordWithSlots));
+        return sendJson(res, 503, { error: 'Attendance unavailable' });
       }
 
       const enrichedList = (data || []).map(enrichRecordWithSlots);
-      if (empIds.length === 0 && !queryParams.month && !includePhotos && enrichedList.length > 0) {
-        _unfilteredTimeRecordsCache = { data: enrichedList, expiresAt: Date.now() + 4000 };
-      }
       return sendJson(res, 200, enrichedList);
     }
 
-    // ─── POST / PUT: Create or Upsert Time Records (Service Role) ─────────────
+    // ─── POST / PUT: Create or Upsert Time Records (caller RLS) ─────────────
     if (req.method === 'POST' || req.method === 'PUT') {
-      _unfilteredTimeRecordsCache = { data: null, expiresAt: 0 };
       const body = await parseBody(req);
       const incomingRecords = Array.isArray(body.records)
         ? body.records
@@ -538,6 +483,7 @@ export default async function handler(req, res) {
         return sendJson(res, 400, { error: 'No valid time records provided' });
       }
 
+      if (validRecords.some(r => !inScope(r, access.writable))) return sendJson(res, 403, { error: 'Attendance write denied' });
       const payloads = validRecords.map(transformToDbPayload);
       const savedResults = [];
 
@@ -603,15 +549,14 @@ export default async function handler(req, res) {
             const rawCandidateOut = payload.time_out || mergedSlots.pmDeparture || mergedSlots.amDeparture || existing.time_out || null;
             const effectiveTimeOut = rawCandidateOut && rawCandidateOut !== effectiveTimeIn ? rawCandidateOut : null;
 
-            const prevSafeHours = Number(existing.total_hours) > 16 ? 0 : (Number(existing.total_hours) || 0);
-            const nextSafeHours = Number(payload.total_hours) > 16 ? 0 : (Number(payload.total_hours) || 0);
             const mergedPayload = {
               ...payload,
               time_in: effectiveTimeIn,
               time_out: effectiveTimeOut,
-              total_hours: Math.max(nextSafeHours, prevSafeHours),
+              total_hours: 0,
               notes: mergedNotes,
             };
+            mergedPayload.total_hours = enrichRecordWithSlots(mergedPayload).totalHours;
             delete mergedPayload.id;
             delete mergedPayload.amArrival;
             delete mergedPayload.amDeparture;
@@ -630,7 +575,7 @@ export default async function handler(req, res) {
               savedResults.push(enrichRecordWithSlots(updated));
             } else {
               if (updateErr) console.warn('api/time-records update error:', updateErr.message);
-              savedResults.push(enrichRecordWithSlots({ id: existing.id, ...mergedPayload }));
+
             }
           } else {
             // Insert new record (strip virtual slot fields not in SQL schema; guard time_out !== time_in)
@@ -638,6 +583,7 @@ export default async function handler(req, res) {
             if (insertPayload.time_out && insertPayload.time_out === insertPayload.time_in) {
               insertPayload.time_out = null;
             }
+            insertPayload.total_hours = enrichRecordWithSlots({ ...insertPayload, total_hours: 0 }).totalHours;
             delete insertPayload.id;
             delete insertPayload.amArrival;
             delete insertPayload.amDeparture;
@@ -655,7 +601,7 @@ export default async function handler(req, res) {
               savedResults.push(enrichRecordWithSlots(inserted));
             } else {
               if (insertErr) console.warn('api/time-records insert error:', insertErr.message);
-              savedResults.push(enrichRecordWithSlots({ id: payload.id || `rec-${Date.now()}`, ...insertPayload }));
+
             }
           }
         } catch (recordErr) {
@@ -663,12 +609,13 @@ export default async function handler(req, res) {
         }
       }
 
+      if (!savedResults.length) return sendJson(res, 500, { error: 'No punches persisted' });
       if (savedResults.length > 0) {
         await mirrorSavedRecordsToDttrStore(savedResults);
       }
 
       return sendJson(res, 200, {
-        success: true,
+        success: savedResults.length === payloads.length,
         count: savedResults.length,
         records: savedResults,
       });
@@ -676,7 +623,6 @@ export default async function handler(req, res) {
 
     return sendJson(res, 405, { error: 'Method not allowed' });
   } catch (err) {
-    console.warn('api/time-records handler exception:', err);
-    return sendJson(res, 200, []);
+    return sendJson(res, 500, { error: 'Attendance unavailable' });
   }
 }

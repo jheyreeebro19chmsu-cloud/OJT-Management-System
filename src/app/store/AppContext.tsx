@@ -2127,24 +2127,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const { type, payload } = ev;
       if (!type || !payload) return;
 
-      if (type === 'task_updated') {
-        if (Array.isArray(payload.monthlyDttrs) && payload.monthlyDttrs.length > 0) {
-          setMonthlyDttrs((prev) => {
-            const merged = supabaseService.mergeMonthlyDttrsList(payload.monthlyDttrs, prev);
-            saveToStorage(STORAGE_KEYS.MONTHLY_DTTR, merged);
-            return merged;
-          });
-        }
-        if (Array.isArray(payload.timeRecords) && payload.timeRecords.length > 0) {
-          setTimeRecords((prev) => {
-            const merged = mergeTimeRecords(payload.timeRecords, prev);
-            saveToStorage(STORAGE_KEYS.TIME_RECORDS, merged);
-            return merged;
-          });
-        }
-        try {
-          window.dispatchEvent(new CustomEvent('ojt_live_dttr_updated', { detail: payload }));
-        } catch {}
+      if (type === 'task_updated' || type === 'attendance_updated') {
+        const account = currentUserRef.current?.id;
+        if (!account) return;
+        void supabaseService.fetchDttrStoreFromStorage(true).then(payload => {
+          if (currentUserRef.current?.id !== account) return;
+          if (Array.isArray(payload.monthlyDttrs) && payload.monthlyDttrs.length > 0) {
+            setMonthlyDttrs((prev) => {
+              const merged = supabaseService.mergeMonthlyDttrsList(payload.monthlyDttrs, prev);
+              saveToStorage(STORAGE_KEYS.MONTHLY_DTTR, merged);
+              return merged;
+            });
+          }
+          if (Array.isArray(payload.timeRecords) && payload.timeRecords.length > 0) {
+            setTimeRecords((prev) => {
+              const merged = mergeTimeRecords(payload.timeRecords, prev);
+              saveToStorage(STORAGE_KEYS.TIME_RECORDS, merged);
+              return merged;
+            });
+          }
+          try {
+            window.dispatchEvent(new CustomEvent('ojt_live_dttr_updated', { detail: payload }));
+          } catch {}
+        }).catch(() => {});
       } else if (type === 'announcement_created' && payload.id) {
         setAnnouncements((prev) => {
           const filtered = prev.filter(
@@ -2408,12 +2413,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
             window.location.replace('/register?role=trainee');
           }
         }
-      } else if (type === 'attendance_updated' && payload.record) {
-        setTimeRecords((prev) => {
-          const merged = mergeTimeRecords([payload.record], prev);
-          saveToStorage(STORAGE_KEYS.TIME_RECORDS, merged);
-          return merged;
-        });
       } else if (type === 'evaluation_updated' && Array.isArray(payload.evaluations)) {
         setEvaluations((prev) => {
           const merged = mergeEvaluations(payload.evaluations, prev);
@@ -2837,6 +2836,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     // Immediately re-fetch data when Supabase Auth session establishes or changes
     const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') supabaseService.clearAttendanceCaches();
+      if (event === 'SIGNED_OUT') {
+        setTimeRecords([]);
+        setMonthlyDttrs([]);
+        localStorage.removeItem(STORAGE_KEYS.TIME_RECORDS);
+        localStorage.removeItem(STORAGE_KEYS.MONTHLY_DTTR);
+      }
       if (session?.user && currentUserRef.current && event === 'SIGNED_IN') {
         refreshData();
       }
