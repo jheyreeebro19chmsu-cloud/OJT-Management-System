@@ -1,3 +1,4 @@
+import { sumRenderedHours } from '../utils/ojtAttendanceSummary';
 import { Home, Clock, FileText, User, LogOut, Bell, Menu, X, FileCheck, Check, Award, AlertTriangle, CheckCircle, ChevronRight, Sparkles, Settings, ClipboardCheck, Lock } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import React, { useState, useEffect, useMemo } from 'react';
@@ -68,9 +69,7 @@ export function EmployeeLayout() {
   }, [traineeRecords]);
 
   const totalRenderedHours = useMemo(() => {
-    return traineeRecords
-      .filter((r) => r.approvalStatus !== 'disapproved')
-      .reduce((sum, r) => sum + (Number(r.totalHours) || 0), 0);
+    return sumRenderedHours(traineeRecords);
   }, [traineeRecords]);
 
   const ojtNotifications = useMemo(() => {

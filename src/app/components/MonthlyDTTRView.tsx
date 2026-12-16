@@ -22,7 +22,8 @@ import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { useApp } from '../store/AppContext';
 import { Employee, TimeRecord, MonthlyDttrRecord, MonthlyDttrDayEntry } from '../types';
 import * as supabaseService from '../services/supabaseService';
-import { calculate4SlotHours, MAX_DAILY_OJT_HOURS } from '../utils/geo';
+import { formatTime, formatRenderedHours as formatHoursDisplay, MAX_DAILY_OJT_HOURS } from '../utils/geo';
+import { withDtrHistory } from '../utils/dtrHistory';
 import { consolidateTraineeAttendance } from '../utils/ojtAttendanceSummary';
 import { TraineeSearchDropdown } from './TraineeSearchDropdown';
 
@@ -194,38 +195,13 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
       Promise.allSettled([
         supabaseService.fetchTimeRecordsForEmployee(lookupId, altIds, { force: true }).then((records) => {
           if (mounted && Array.isArray(records) && records.length > 0) {
-            setExtraEmployeeRecords((prev) => {
-              const byKey = new Map<string, TimeRecord>();
-              prev.forEach((r) => byKey.set(`${String(r.employeeId || '').toLowerCase()}_${String(r.date || '').split('T')[0]}`, r));
-              records.forEach((r) => {
-                const k = `${String(r.employeeId || '').toLowerCase()}_${String(r.date || '').split('T')[0]}`;
-                byKey.set(k, { ...(byKey.get(k) || {}), ...r });
-              });
-              return Array.from(byKey.values());
-            });
+            setExtraEmployeeRecords(records);
           }
         }),
         supabaseService.fetchDttrStoreFromStorage(true).then((dttrStore) => {
           if (!mounted || !dttrStore) return;
           if (Array.isArray(dttrStore.monthlyDttrs) && dttrStore.monthlyDttrs.length > 0) {
             setCloudMonthlyDttrs(dttrStore.monthlyDttrs);
-          }
-          if (Array.isArray(dttrStore.timeRecords) && dttrStore.timeRecords.length > 0) {
-            const validLower = new Set([lookupId, ...altIds].map((id) => id.toLowerCase()));
-            const matched = dttrStore.timeRecords.filter(
-              (r) => r?.employeeId && validLower.has(String(r.employeeId).toLowerCase())
-            );
-            if (matched.length > 0) {
-              setExtraEmployeeRecords((prev) => {
-                const byKey = new Map<string, TimeRecord>();
-                prev.forEach((r) => byKey.set(`${String(r.employeeId || '').toLowerCase()}_${String(r.date || '').split('T')[0]}`, r));
-                matched.forEach((r) => {
-                  const k = `${String(r.employeeId || '').toLowerCase()}_${String(r.date || '').split('T')[0]}`;
-                  byKey.set(k, { ...(byKey.get(k) || {}), ...r });
-                });
-                return Array.from(byKey.values());
-              });
-            }
           }
         }),
         refreshData?.(isInitial ? ({ force: true } as any) : undefined),
@@ -410,450 +386,12 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
     setJustSentDays(new Set());
   }, [selectedEmployeeId, selectedMonth, selectedYear]);
 
-  // Helper: parse "HH:MM AM/PM", "HH:MM:SS AM/PM", "HH:MM", or "HH:MM:SS" into total minutes since midnight
-  const parseTimeToMinutes = (t: string): number | null => {
-    if (!t) return null;
-    t = t.trim();
-    // 12-hour format: "8:00 AM", "8:00:00 AM", "1:00 PM"
-    const match12 = t.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)$/i);
-    if (match12) {
-      let h = parseInt(match12[1], 10);
-      const m = parseInt(match12[2], 10);
-      const ampm = match12[3].toUpperCase();
-      if (ampm === 'PM' && h !== 12) h += 12;
-      if (ampm === 'AM' && h === 12) h = 0;
-      return h * 60 + m;
-    }
-    // 24-hour format: "08:00", "08:00:00"
-    const match24 = t.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
-    if (match24) {
-      return parseInt(match24[1], 10) * 60 + parseInt(match24[2], 10);
-    }
-    return null;
-  };
-
-  // Helper: compute hours from AM/PM time slots (strict max 8 rendered hours/day, deducting late arrivals)
-  const computeHoursFromTimes = (entry: MonthlyDttrDayEntry): number => {
-    const slotHrs = calculate4SlotHours(
-      entry.amArrival || undefined,
-      entry.amDeparture || undefined,
-      entry.pmArrival || undefined,
-      entry.pmDeparture || undefined,
-      undefined,
-      undefined,
-      settings?.workStartTime,
-      settings?.workEndTime
-    );
-    return Math.min(MAX_DAILY_OJT_HOURS, slotHrs);
-  };
-
-  const formatHoursDisplay = (hours: number): string => {
-    if (!hours || hours <= 0) return '0';
-    const rounded = Math.round(hours * 100) / 100;
-    return Number.isInteger(rounded)
-      ? String(rounded)
-      : rounded.toFixed(2).replace(/\.?0+$/, '');
-  };
-
-  // Daily records map for the selected month
-  const monthTimeRecordsMap = useMemo(() => {
-    const map = new Map<number, TimeRecord>();
-    if (!selectedEmployee) return map;
-
-    const monthStr = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
-    const validIds = new Set<string>();
-    if (selectedEmployee.id) {
-      validIds.add(selectedEmployee.id);
-      validIds.add(selectedEmployee.id.toLowerCase());
-    }
-    if (selectedEmployee.employeeId) {
-      validIds.add(selectedEmployee.employeeId);
-      validIds.add(selectedEmployee.employeeId.toLowerCase());
-    }
-    if (selectedEmployee.email) {
-      validIds.add(selectedEmployee.email.toLowerCase());
-    }
-    if (viewerRole === 'employee' && currentUser) {
-      if (currentUser.id) {
-        validIds.add(currentUser.id);
-        validIds.add(currentUser.id.toLowerCase());
-      }
-      if (currentUser.employeeId) {
-        validIds.add(currentUser.employeeId);
-        validIds.add(currentUser.employeeId.toLowerCase());
-      }
-      if (currentUser.email) {
-        validIds.add(currentUser.email.toLowerCase());
-      }
-    }
-
-    // Instant same-browser punch backup fallback (0ms latency right after facial verification)
-    const localBackupRecords: TimeRecord[] = [];
-    if (typeof window !== 'undefined') {
-      try {
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i);
-          if (!k || !k.startsWith('ojt_today_punch_')) continue;
-          const rest = k.slice('ojt_today_punch_'.length);
-          const dateIdx = rest.lastIndexOf('_');
-          if (dateIdx <= 0) continue;
-          const kEmpId = rest.slice(0, dateIdx);
-          const kDate = rest.slice(dateIdx + 1);
-          if (!kDate.startsWith(monthStr)) continue;
-          if (!validIds.has(kEmpId) && !validIds.has(kEmpId.toLowerCase())) continue;
-          const raw = localStorage.getItem(k);
-          if (!raw) continue;
-          const parsed = JSON.parse(raw);
-          if (parsed && typeof parsed === 'object') {
-            localBackupRecords.push({
-              id: `local-backup-${kDate}`,
-              employeeId: selectedEmployee.id || kEmpId,
-              date: kDate,
-              amArrival: parsed.amArrival,
-              amDeparture: parsed.amDeparture,
-              pmArrival: parsed.pmArrival,
-              pmDeparture: parsed.pmDeparture,
-              timeIn: parsed.timeIn,
-              timeOut: parsed.timeOut,
-              totalHours: parsed.totalHours || 0,
-              status: parsed.status || 'present',
-              timeInGeofenced: Boolean(parsed.amArrivalGeofenced),
-              timeOutGeofenced: Boolean(parsed.pmDepartureGeofenced || parsed.amDepartureGeofenced),
-              timeInFaceVerified: Boolean(parsed.amArrivalFaceVerified || parsed.pmArrivalFaceVerified),
-              timeOutFaceVerified: Boolean(parsed.pmDepartureFaceVerified || parsed.amDepartureFaceVerified),
-            });
-          }
-        }
-      } catch {}
-    }
-
-    const allCandidateRecords = [...localBackupRecords, ...timeRecords, ...extraEmployeeRecords];
-    const empRecords = allCandidateRecords.filter((r) => {
-      const rEmp = (r.employeeId || '').trim();
-      const isMatch = validIds.has(rEmp) || validIds.has(rEmp.toLowerCase());
-      if (!isMatch) return false;
-      const cleanDate = (r.date || '').split('T')[0].split(' ')[0].trim();
-      return cleanDate.startsWith(monthStr);
-    });
-
-    empRecords.forEach((r) => {
-      const cleanDate = (r.date || '').split('T')[0].split(' ')[0].trim();
-      const dayNum = parseInt(cleanDate.split('-')[2], 10);
-      if (!Number.isNaN(dayNum)) {
-        let slotNotes = {};
-        if (r.notes && typeof r.notes === 'string') {
-          const match = r.notes.match(/\[slots:(.*?)\]/);
-          if (match) {
-            try { slotNotes = JSON.parse(match[1]); } catch {}
-          }
-        }
-        const cleanNotes = (r.notes || '').replace(/\s*\[slots:.*?\]/g, '').trim();
-
-        let recAmIn = r.amArrival || (slotNotes as any).amArrival;
-        let recAmOut = r.amDeparture || (slotNotes as any).amDeparture;
-        let recPmIn = r.pmArrival || (slotNotes as any).pmArrival;
-        let recPmOut = r.pmDeparture || (slotNotes as any).pmDeparture;
-
-        const isExplicitAmOut = Boolean(
-          r.amDepartureFaceVerified ||
-          (slotNotes as any).amDepartureFaceVerified ||
-          (slotNotes as any).amDeparture ||
-          recPmIn ||
-          recPmOut
-        );
-        const isExplicitPmOut = Boolean(
-          r.pmDepartureFaceVerified ||
-          (slotNotes as any).pmDepartureFaceVerified ||
-          (slotNotes as any).pmDeparture ||
-          recPmIn
-        );
-
-        // Guard against legacy bug where morning arrival was mirrored into pmDeparture without an actual PM punch
-        if (recPmOut && !isExplicitPmOut && recPmOut === recAmIn) {
-          recPmOut = undefined;
-        }
-
-        const safeRecTimeOut = r.timeOut && r.timeOut !== r.timeIn ? r.timeOut : undefined;
-        const inMins = r.timeIn ? parseTimeToMinutes(r.timeIn) : null;
-        const outMins = safeRecTimeOut ? parseTimeToMinutes(safeRecTimeOut) : null;
-
-        if (!recAmIn && !recPmIn && inMins !== null) {
-          if (inMins < 12 * 60) recAmIn = r.timeIn;
-          else recPmIn = r.timeIn;
-        }
-
-        const amOutMins = recAmOut ? parseTimeToMinutes(recAmOut) : null;
-        if (!isExplicitAmOut && amOutMins !== null && amOutMins >= 13 * 60) {
-          if (!recPmOut) recPmOut = recAmOut;
-          recAmOut = undefined;
-        }
-
-        if (!recPmOut && outMins !== null && safeRecTimeOut !== recAmOut && (outMins >= 13 * 60 || (outMins >= 12 * 60 && Boolean(recPmIn)))) {
-          recPmOut = safeRecTimeOut;
-        }
-        if (!recAmOut && outMins !== null && outMins < 13 * 60 && Boolean(recAmIn) && !recPmIn && safeRecTimeOut !== recPmOut) {
-          recAmOut = safeRecTimeOut;
-        }
-
-        const existing = map.get(dayNum);
-        if (existing) {
-          map.set(dayNum, {
-            ...existing,
-            ...r,
-            amArrival: recAmIn || existing.amArrival,
-            amDeparture: recAmOut || existing.amDeparture,
-            pmArrival: recPmIn || existing.pmArrival,
-            pmDeparture: recPmOut || existing.pmDeparture,
-            timeIn: existing.timeIn || r.timeIn,
-            timeOut: r.timeOut || existing.timeOut,
-            totalHours: Math.max(existing.totalHours || 0, r.totalHours || 0),
-            notes: cleanNotes || existing.notes,
-          });
-        } else {
-          map.set(dayNum, {
-            ...r,
-            amArrival: recAmIn,
-            amDeparture: recAmOut,
-            pmArrival: recPmIn,
-            pmDeparture: recPmOut,
-            notes: cleanNotes,
-          });
-        }
-      }
-    });
-
-    return map;
-  }, [timeRecords, extraEmployeeRecords, selectedEmployee, selectedYear, selectedMonth, viewerRole, currentUser]);
-
-  // Compute daily rows combining raw attendance + custom DTTR overrides
-  const dailyRows = useMemo(() => {
-    const rows: {
-      day: number;
-      amArrival: string;
-      amDeparture: string;
-      pmArrival: string;
-      pmDeparture: string;
-      hours: number;
-      tasks: string;
-      source: 'auto' | 'custom' | 'empty';
-    }[] = [];
-
-    const customEntries = savedDttr?.customEntries || {};
-
-    for (let day = 1; day <= daysInMonth; day++) {
-      const custom = customEntries[day];
-      const autoRec = monthTimeRecordsMap.get(day);
-
-      // Parse automated attendance into AM / PM slots
-      let autoAmIn = '';
-      let autoAmOut = '';
-      let autoPmIn = '';
-      let autoPmOut = '';
-      let autoHours = 0;
-      let autoTasks = '';
-
-      if (autoRec) {
-        autoHours = Math.min(MAX_DAILY_OJT_HOURS, Math.max(0, autoRec.totalHours || 0));
-        autoTasks = (autoRec.notes || '').replace(/\s*\[slots:.*?\]/g, '').trim();
-
-        const format12Str = (t?: string) => {
-          if (!t) return '';
-          if (t.includes('AM') || t.includes('PM')) return t;
-          const [h, m] = t.split(':').map(Number);
-          if (isNaN(h) || isNaN(m)) return t;
-          const ampm = h >= 12 ? 'PM' : 'AM';
-          const hh = h % 12 === 0 ? 12 : h % 12;
-          const mm = String(m).padStart(2, '0');
-          return `${hh}:${mm} ${ampm}`;
-        };
-
-        const safeAutoTimeOut = autoRec.timeOut && autoRec.timeOut !== autoRec.timeIn ? autoRec.timeOut : undefined;
-
-        // If explicit 4-slot attendance was recorded, use it directly
-        if (autoRec.amArrival || autoRec.amDeparture || autoRec.pmArrival || autoRec.pmDeparture) {
-          autoAmIn = format12Str(autoRec.amArrival);
-          autoAmOut = format12Str(autoRec.amDeparture);
-          autoPmIn = format12Str(autoRec.pmArrival);
-          autoPmOut = format12Str(autoRec.pmDeparture);
-
-          // For days spanning morning and afternoon (actual PM departure >= 1:00 PM), fill standard 12:00 PM / 1:00 PM bridge only if lunch punches were omitted
-          const fallbackAfternoonOut =
-            !autoPmOut && safeAutoTimeOut && safeAutoTimeOut !== autoRec.amDeparture
-              ? format12Str(safeAutoTimeOut)
-              : '';
-          const effOut = autoPmOut || fallbackAfternoonOut;
-          const inMins = parseTimeToMinutes(autoAmIn);
-          const outMins = parseTimeToMinutes(effOut);
-          if (inMins !== null && outMins !== null && inMins < 12 * 60 && outMins >= 13 * 60) {
-            if (!autoAmOut) autoAmOut = '12:00 PM';
-            if (!autoPmIn) autoPmIn = '1:00 PM';
-            if (!autoPmOut) autoPmOut = effOut;
-          }
-
-          if (!autoHours || autoHours === 0) {
-            autoHours = computeHoursFromTimes({
-              day,
-              amArrival: autoAmIn,
-              amDeparture: autoAmOut,
-              pmArrival: autoPmIn,
-              pmDeparture: autoPmOut,
-              hours: 0,
-            });
-          }
-        } else {
-          // Accurate 2-slot auto-split respecting AM/PM
-          const tInMins = autoRec.timeIn ? parseTimeToMinutes(autoRec.timeIn) : null;
-          const tOutMins = safeAutoTimeOut ? parseTimeToMinutes(safeAutoTimeOut) : null;
-
-          if (tInMins !== null && tOutMins !== null) {
-            if (tInMins < 12 * 60 && tOutMins >= 13 * 60) {
-              // Full day spanning morning and afternoon
-              autoAmIn = format12Str(autoRec.timeIn);
-              autoAmOut = '12:00 PM';
-              autoPmIn = '1:00 PM';
-              autoPmOut = format12Str(safeAutoTimeOut);
-            } else if (tInMins < 12 * 60 && tOutMins < 13 * 60) {
-              // Morning shift (including 12:00 PM - 12:59 PM lunch clock-out)
-              autoAmIn = format12Str(autoRec.timeIn);
-              autoAmOut = format12Str(safeAutoTimeOut);
-            } else {
-              // Afternoon / evening only (e.g. 1:00 PM - 5:00 PM)
-              autoPmIn = format12Str(autoRec.timeIn);
-              autoPmOut = format12Str(safeAutoTimeOut);
-            }
-          } else if (tInMins !== null) {
-            if (tInMins < 12 * 60) {
-              autoAmIn = format12Str(autoRec.timeIn);
-            } else {
-              autoPmIn = format12Str(autoRec.timeIn);
-            }
-          } else if (tOutMins !== null) {
-            if (tOutMins < 13 * 60) {
-              autoAmOut = format12Str(safeAutoTimeOut);
-            } else {
-              autoPmOut = format12Str(safeAutoTimeOut);
-            }
-          }
-
-          if (!autoHours || autoHours === 0) {
-            autoHours = computeHoursFromTimes({
-              day,
-              amArrival: autoAmIn,
-              amDeparture: autoAmOut,
-              pmArrival: autoPmIn,
-              pmDeparture: autoPmOut,
-              hours: 0,
-            });
-          }
-        }
-      }
-
-      // Official biometric/attendance record takes absolute precedence and cannot be overridden
-      const hasAutoPunch = !!(autoAmIn || autoAmOut || autoPmIn || autoPmOut || autoHours > 0);
-
-      // For arrival/departures: merge authoritative attendance punches with saved DTTR entries,
-      // while rejecting invalid morning times (< 12:00 PM) inside PM Departure.
-      const cleanCustomPmOut = (() => {
-        const raw = custom?.pmDeparture?.trim() || '';
-        if (!raw) return '';
-        if (raw === (custom?.amArrival?.trim() || '') && !custom?.pmArrival?.trim()) return '';
-        return raw;
-      })();
-      const finalAmIn = autoAmIn || custom?.amArrival?.trim() || '';
-      const finalAmOut = autoAmOut || custom?.amDeparture?.trim() || '';
-      const finalPmIn = autoPmIn || custom?.pmArrival?.trim() || '';
-      const finalPmOut = autoPmOut || cleanCustomPmOut || '';
-
-      // Compute hours automatically from Time In / Time Out slots (with late deductions applied) and strictly cap at 8 hours/day
-      const hasCompletedRowPair = Boolean(
-        (finalAmIn && finalAmOut) || (finalPmIn && finalPmOut) || (finalAmIn && finalPmOut)
-      );
-      const recomputedSlotHours =
-        finalAmIn || finalAmOut || finalPmIn || finalPmOut
-          ? computeHoursFromTimes({
-              day,
-              amArrival: finalAmIn,
-              amDeparture: finalAmOut,
-              pmArrival: finalPmIn,
-              pmDeparture: finalPmOut,
-              hours: 0,
-            })
-          : 0;
-      const storedFallbackHours =
-        autoHours > 0
-          ? autoHours
-          : typeof custom?.hours === 'number' && custom.hours > 0
-            ? custom.hours
-            : 0;
-      const finalHours = Math.min(
-        MAX_DAILY_OJT_HOURS,
-        hasCompletedRowPair || recomputedSlotHours > 0 ? recomputedSlotHours : storedFallbackHours
-      );
-      const finalTasks = (custom?.tasks && String(custom.tasks).trim()) || autoTasks || '';
-
-      if (
-        hasAutoPunch ||
-        (autoRec &&
-          (autoRec.timeIn ||
-            autoRec.timeOut ||
-            autoRec.amArrival ||
-            autoRec.amDeparture ||
-            autoRec.pmArrival ||
-            autoRec.pmDeparture))
-      ) {
-        rows.push({
-          day,
-          amArrival: finalAmIn,
-          amDeparture: finalAmOut,
-          pmArrival: finalPmIn,
-          pmDeparture: finalPmOut,
-          hours: finalHours,
-          tasks: finalTasks,
-          source: 'auto',
-        });
-      } else if (custom && (custom.amArrival || custom.pmDeparture || custom.pmArrival || custom.amDeparture || (typeof custom.hours === 'number' && custom.hours > 0) || custom.tasks)) {
-        rows.push({
-          day,
-          amArrival: finalAmIn,
-          amDeparture: finalAmOut,
-          pmArrival: finalPmIn,
-          pmDeparture: finalPmOut,
-          hours: finalHours,
-          tasks: finalTasks,
-          source: 'custom',
-        });
-      } else {
-        rows.push({
-          day,
-          amArrival: '',
-          amDeparture: '',
-          pmArrival: '',
-          pmDeparture: '',
-          hours: 0,
-          tasks: '',
-          source: 'empty',
-        });
-      }
-    }
-
-    return rows;
-  }, [daysInMonth, monthTimeRecordsMap, savedDttr]);
-
-  // Automatic total hours for the month (accurate sum with 2 decimal precision)
-  const totalMonthlyHours = useMemo(() => {
-    const rawSum = dailyRows.reduce(
-      (sum, r) => sum + Math.min(MAX_DAILY_OJT_HOURS, Math.max(0, Number(r.hours) || 0)),
-      0
-    );
-    return Math.round(rawSum * 100) / 100;
-  }, [dailyRows]);
-
   // Consolidated multi-month OJT progress across ALL months (e.g. November + December) while preserving separate monthly DTTR records
   const consolidatedAllMonths = useMemo(() => {
     if (!selectedEmployee) {
       return {
         records: [],
-        cumulativeHours: totalMonthlyHours,
+        cumulativeHours: 0,
         totalRenderedDays: 0,
         presentCount: 0,
         lateCount: 0,
@@ -874,7 +412,7 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
         : []),
     ];
     return consolidateTraineeAttendance({
-      timeRecords: [...(timeRecords || []), ...extraEmployeeRecords],
+      timeRecords: withDtrHistory(timeRecords || [], extraEmployeeRecords),
       monthlyDttrs: mergedMonthly,
       employeeIds: ids,
       workStartTime: settings?.workStartTime,
@@ -893,13 +431,38 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
     settings?.workStartTime,
     settings?.workEndTime,
     settings?.lateThresholdMinutes,
-    totalMonthlyHours,
   ]);
 
   const currentMonthSummary = useMemo(() => {
     const key = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
     return consolidatedAllMonths.monthlySummaries.find((m) => m.monthKey === key);
   }, [consolidatedAllMonths.monthlySummaries, selectedYear, selectedMonth]);
+
+  // Use the same per-date records for the sheet, export, and progress totals.
+  const totalMonthlyHours = currentMonthSummary?.totalHours ?? 0;
+  const totalRenderedDays = currentMonthSummary?.renderedDays ?? 0;
+  const monthTimeRecordsMap = useMemo(() => {
+    const byDay = new Map<number, TimeRecord>();
+    for (const record of currentMonthSummary?.records ?? []) {
+      byDay.set(Number(record.date.slice(-2)), record);
+    }
+    return byDay;
+  }, [currentMonthSummary]);
+
+  const dailyRows = useMemo(() => Array.from({ length: daysInMonth }, (_, index) => {
+    const day = index + 1;
+    const record = monthTimeRecordsMap.get(day);
+    const saved = savedDttr?.customEntries?.[day];
+    return {
+      day,
+      amArrival: record?.amArrival ? formatTime(record.amArrival) : '',
+      amDeparture: record?.amDeparture ? formatTime(record.amDeparture) : '',
+      pmArrival: record?.pmArrival ? formatTime(record.pmArrival) : '',
+      pmDeparture: record?.pmDeparture ? formatTime(record.pmDeparture) : '',
+      hours: record?.totalHours ?? 0,
+      tasks: saved?.tasks?.trim() || record?.notes?.trim() || '',
+    };
+  }), [daysInMonth, monthTimeRecordsMap, savedDttr]);
 
   // Auto-snapshot trainee attendance punches, computed hours, and tasks into MonthlyDttrRecord
   // This guarantees that Instructor, Coordinator, and HTE accounts always see identical calculated hours, AM/PM punches, and tasks
@@ -920,7 +483,7 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
         const newAmOut = row.amDeparture || '';
         const newPmIn = row.pmArrival || '';
         const newPmOut = row.pmDeparture || '';
-        const newHours = row.hours || existing?.hours || 0;
+        const newHours = row.hours;
         const newTasks = row.tasks || existing?.tasks || '';
 
         if (
@@ -963,13 +526,6 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
       saveMonthlyDttr(record);
     }
   }, [hasSyncedCloudDttr, dailyRows, viewerRole, canEditTasks, selectedEmployee, selectedYear, selectedMonth, savedDttr, saveMonthlyDttr]);
-
-  // Number of active rendered days
-  const totalRenderedDays = useMemo(() => {
-    return dailyRows.filter(
-      (r) => r.hours > 0 || Boolean(r.amArrival || r.amDeparture || r.pmArrival || r.pmDeparture)
-    ).length;
-  }, [dailyRows]);
 
   // HTE Company and Supervisor details
   const companyName = selectedEmployee?.companyName || (selectedEmployee as any)?.company || selectedEmployee?.department || 'Partner Host Training Establishment';
@@ -1576,7 +1132,7 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
               Consolidated OJT Total
             </span>
             <p className="text-lg font-black text-indigo-900">
-              {formatHoursDisplay(Math.max(totalMonthlyHours, consolidatedAllMonths.cumulativeHours))} hrs
+              {formatHoursDisplay(consolidatedAllMonths.cumulativeHours)} hrs
             </p>
             <p className="text-[10px] font-semibold text-indigo-600 mt-0.5">
               {consolidatedAllMonths.totalRenderedDays || totalRenderedDays} total day
@@ -1625,7 +1181,7 @@ export const MonthlyDTTRView: React.FC<MonthlyDTTRViewProps> = ({
               );
             })}
             <span className="ml-auto text-[11px] font-extrabold text-emerald-700">
-              Total Consolidated: {formatHoursDisplay(Math.max(totalMonthlyHours, consolidatedAllMonths.cumulativeHours))} /{' '}
+              Total Consolidated: {formatHoursDisplay(consolidatedAllMonths.cumulativeHours)} /{' '}
               {Number(selectedEmployee?.requiredHours) > 0 ? Number(selectedEmployee?.requiredHours) : 600} hrs
             </span>
           </div>

@@ -1,3 +1,4 @@
+import { fetchDtrHistory, withDtrHistory } from '../utils/dtrHistory';
 import { deploymentPatch, isInstructorSession, traineeRestrictions } from '../utils/traineeAccess';
 import { sameRequirementTitle, type RequirementPhase } from '../data/requirementPhases';
 import { sortAnnouncements } from '../utils/announcementHelper';
@@ -35,7 +36,7 @@ import {
   TraineeSelfMonitoringReport,
 } from '../types';
 import { GEOFENCE_RADIUS_METERS, MAX_DAILY_OJT_HOURS, getDTRSessionDate, calculateTotalHours, calculate4SlotHours } from '../utils/geo';
-import { consolidateTraineeAttendance } from '../utils/ojtAttendanceSummary';
+import { consolidateTraineeAttendance, type ConsolidatedAttendanceRecord } from '../utils/ojtAttendanceSummary';
 import { getCampusLocation } from '../utils/campusLocations';
 import { resolveHteLocation, isInvalidHteCompany, isTraineeEnrolledAndDeployed, isTraineeRole, getTraineeGeofenceOverride } from '../utils/hteLocation';
 import { TRAINEE_REQUIRED_HOURS, getAcademicYearRequiredHours, normalizeTraineeRequiredHours } from '../data/ojtConstants';
@@ -297,7 +298,7 @@ interface AppContextType {
   approveTimeRecord: (id: string, approvedBy?: string) => void;
   disapproveTimeRecord: (id: string, note?: string) => void;
   getTodayRecord: (employeeId: string) => TimeRecord | null;
-  getEmployeeRecords: (employeeId: string) => TimeRecord[];
+  getEmployeeRecords: (employeeId: string) => ConsolidatedAttendanceRecord[];
   updateGeofenceZones: (zones: GeofenceZone[]) => void;
   addGeofenceZone: (zone: Omit<GeofenceZone, 'id'> & { id?: string }) => void;
   updateGeofenceZone: (id: string, data: Partial<GeofenceZone>) => void;
@@ -5132,6 +5133,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (
       rawAmIn &&
       rawPmOut &&
+      !rawAmOut && !rawPmIn &&
       !isNaN(amInCheck) &&
       !isNaN(pmOutCheck) &&
       amInCheck < 12 &&
@@ -5193,14 +5195,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       settings.workStartTime,
       settings.workEndTime
     );
-    const hasCompletedDayPair = Boolean(
-      ((rawAmIn || mergedDayAmIn) && (rawAmOut || mergedDayAmOut)) ||
-        ((rawPmIn || mergedDayPmIn) && (rawPmOut || mergedDayPmOut)) ||
-        (rec.timeIn && safeTimeOut)
-    );
+    const hasDayPunch = Boolean(rawAmIn || rawAmOut || rawPmIn || rawPmOut ||
+      mergedDayAmIn || mergedDayAmOut || mergedDayPmIn || mergedDayPmOut || rec.timeIn || safeTimeOut);
     const mergedHours = Math.min(
       MAX_DAILY_OJT_HOURS,
-      hasCompletedDayPair || computedHrs > 0
+      hasDayPunch
         ? computedHrs
         : Math.max(
             rec.totalHours && rec.totalHours > 0 && rec.totalHours <= 16 ? Math.min(MAX_DAILY_OJT_HOURS, rec.totalHours) : 0,
@@ -5805,10 +5804,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
             baseRecord.amDeparture = baseRecord.timeOut;
           } else if (h >= 13 || (h >= 12 && baseRecord.pmArrival)) {
             baseRecord.pmDeparture = baseRecord.timeOut;
-            if (baseRecord.amArrival && !baseRecord.amDeparture) {
+            if (baseRecord.amArrival && !baseRecord.amDeparture && !baseRecord.pmArrival) {
               baseRecord.amDeparture = '12:00:00';
-            }
-            if (baseRecord.amArrival && !baseRecord.pmArrival) {
               baseRecord.pmArrival = '13:00:00';
             }
           }
@@ -5819,7 +5816,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return baseRecord;
   };
 
-  const getEmployeeRecords = (empIdentifier: string): TimeRecord[] => {
+  const getEmployeeRecords = (empIdentifier: string): ConsolidatedAttendanceRecord[] => {
     if (!empIdentifier) return [];
     const cleanEmpId = (empIdentifier || '').trim();
     const emp = employees.find(
@@ -5849,7 +5846,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
 
     return consolidateTraineeAttendance({
-      timeRecords,
+      timeRecords: filteredTimeRecords,
       monthlyDttrs,
       employeeIds: Array.from(validIds),
       workStartTime: settings.workStartTime,
@@ -7846,7 +7843,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (currentUser?.role !== 'hte' && currentUser?.role !== 'host') return employees;
     return employees.map((employee) => ({ ...employee, course: '', section: undefined }));
   }, [employees, currentUser?.role]);
-  const filteredTimeRecords = timeRecords;
+  // Keep historical report data in memory only, outside the offline punch sync.
+  const [history, setHistory] = useState<{ key: string; rows: TimeRecord[] } | null>(null);
+  const historyKey = currentUser?.role + '/' + currentUser?.id;
+  const today = getDTRSessionDate();
+  useEffect(() => {
+    setHistory(null);
+    if (!useSupabase || !currentUser?.id) return;
+    const instructor = isInstructorSession(currentUser.role);
+    if (!instructor && currentUser.role !== 'employee') return;
+    const controller = new AbortController();
+    fetchDtrHistory(supabase, today, instructor ? undefined : currentUser.id,
+      supabaseService.transformSupabaseTimeRecord, controller.signal)
+      .then(rows => {
+        if (!controller.signal.aborted) setHistory({ key: historyKey, rows });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) toast.warning('DTR history could not be loaded. Totals may be incomplete.');
+      });
+    return () => controller.abort();
+  }, [useSupabase, currentUser?.id, currentUser?.role, historyKey, today]);
+  const filteredTimeRecords = React.useMemo(() =>
+    history?.key === historyKey ? withDtrHistory(timeRecords, history.rows) : timeRecords,
+    [history, historyKey, timeRecords]);
   const filteredGeofenceZones = geofenceZones;
   const filteredEvaluations = evaluations;
   const filteredAnnouncements = announcements;

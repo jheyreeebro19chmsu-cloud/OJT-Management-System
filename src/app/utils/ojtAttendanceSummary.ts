@@ -3,7 +3,8 @@ import {
   MAX_DAILY_OJT_HOURS,
   OFFICIAL_AM_START_MINS,
   OFFICIAL_PM_START_MINS,
-  calculate4SlotHours,
+  calculate4SlotMinutes,
+  minutesToHours,
   calculateLateMinutes,
   formatRenderedHours,
   getDTRSessionDate,
@@ -11,10 +12,15 @@ import {
 } from './geo';
 
 export interface ConsolidatedAttendanceRecord extends TimeRecord {
+  renderedMinutes: number;
   punctuality: 'present' | 'late';
   lateMinutes: number;
   isOffsite: boolean;
   monthKey: string; // YYYY-MM
+}
+
+export function sumRenderedHours(rows: Pick<ConsolidatedAttendanceRecord, 'renderedMinutes'>[]): number {
+  return minutesToHours(rows.reduce((total, row) => total + row.renderedMinutes, 0));
 }
 
 export interface MonthlyOjtSummary {
@@ -238,11 +244,19 @@ export function consolidateTraineeAttendance(params: {
 
   const byDate = new Map<string, TimeRecord & { _fromDttrOnly?: boolean }>();
 
+  const rejectedDates = new Set(timeRecords
+    .filter(r => r?.approvalStatus === 'disapproved' &&
+      (!validLower.size || validLower.has(String(r.employeeId).trim().toLowerCase())))
+    .map(r => String(r.date).slice(0, 10)));
+
   const mergeIntoDate = (rec: TimeRecord, fromDttrOnly = false) => {
     const cleanDate = String(rec.date || '').split('T')[0].split(' ')[0].trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) return;
-    if (rec.approvalStatus === 'disapproved') return;
+    if (rec.approvalStatus === 'disapproved' || rejectedDates.has(cleanDate)) return;
+    const [year, month, day] = cleanDate.split('-').map(Number);
+    if (month < 1 || month > 12 || day < 1 || day > new Date(year, month, 0).getDate()) return;
 
+    if (fromDttrOnly && byDate.has(cleanDate)) return;
     const slotNotes = extractSlotsFromNotes(rec.notes);
     const cleanedNotes = cleanSlotNotes(rec.notes);
 
@@ -250,6 +264,22 @@ export function consolidateTraineeAttendance(params: {
     let amOut = cleanTimeVal(rec.amDeparture || slotNotes.amDeparture);
     let pmIn = cleanTimeVal(rec.pmArrival || slotNotes.pmArrival);
     let pmOut = cleanTimeVal(rec.pmDeparture || slotNotes.pmDeparture);
+    // Some devices label the first punch AM even when the shift starts
+    // in the evening. Normalize before combining an open and a closed copy.
+    if ((parseTimeToMinutes(amIn) ?? 0) >= OFFICIAL_PM_START_MINS) {
+      const syntheticLunch = parseTimeToMinutes(amOut) === 720 &&
+        parseTimeToMinutes(pmIn) === OFFICIAL_PM_START_MINS;
+      if (syntheticLunch || !pmIn) {
+        pmIn = amIn;
+        if (!syntheticLunch) pmOut = pmOut || amOut;
+        amIn = amOut = undefined;
+      }
+    }
+    // Some legacy devices placed an afternoon checkout in the AM column.
+    if (amIn && amOut && !pmIn && !pmOut && (parseTimeToMinutes(amOut) ?? 0) >= OFFICIAL_PM_START_MINS) {
+      pmOut = amOut;
+      amOut = undefined;
+    }
     const rawIn = cleanTimeVal(rec.timeIn);
     const rawOut = cleanTimeVal(rec.timeOut);
     const safeOut = rawOut && rawOut !== rawIn ? rawOut : undefined;
@@ -272,7 +302,7 @@ export function consolidateTraineeAttendance(params: {
     // Continuous full-day bridge (AM In < 12:00 PM & PM Out >= 1:00 PM)
     const amInM = amIn ? parseTimeToMinutes(amIn) : null;
     const pmOutM = pmOut ? parseTimeToMinutes(pmOut) : null;
-    if (amInM !== null && pmOutM !== null && amInM < 12 * 60 && pmOutM >= 13 * 60) {
+    if (!amOut && !pmIn && amInM !== null && pmOutM !== null && amInM < 12 * 60 && pmOutM >= 13 * 60) {
       if (!amOut) amOut = '12:00:00';
       if (!pmIn) pmIn = '13:00:00';
     }
@@ -310,6 +340,8 @@ export function consolidateTraineeAttendance(params: {
       return a || b;
     };
 
+    const latestOut = (a?: string, b?: string) =>
+      (parseTimeToMinutes(a) ?? -1) > (parseTimeToMinutes(b) ?? -1) ? a : b || a;
     const mergedAmIn = fromDttrOnly
       ? existing.amArrival || normalized.amArrival
       : pickSlot(normalized.amArrival, existing.amArrival);
@@ -321,7 +353,7 @@ export function consolidateTraineeAttendance(params: {
       : pickSlot(normalized.pmArrival, existing.pmArrival, '13:00:00');
     const mergedPmOut = fromDttrOnly
       ? existing.pmDeparture || normalized.pmDeparture
-      : pickSlot(normalized.pmDeparture, existing.pmDeparture);
+      : latestOut(normalized.pmDeparture, existing.pmDeparture);
 
     const mergedTimeIn = mergedAmIn || mergedPmIn || existing.timeIn || normalized.timeIn;
     const mergedTimeOut = mergedPmOut || mergedAmOut || normalized.timeOut || existing.timeOut;
@@ -406,12 +438,12 @@ export function consolidateTraineeAttendance(params: {
     if (validLower.size > 0 && !validLower.has(sEmp)) continue;
     const yr = Number(sheet.year);
     const mo = Number(sheet.month);
-    if (!Number.isFinite(yr) || !Number.isFinite(mo) || mo < 1 || mo > 12) continue;
+    if (!Number.isInteger(yr) || !Number.isInteger(mo) || mo < 1 || mo > 12) continue;
 
     for (const [dayKey, entry] of Object.entries(sheet.customEntries)) {
       if (!entry) continue;
       const dayNum = Number(entry.day || dayKey);
-      if (!Number.isFinite(dayNum) || dayNum < 1 || dayNum > 31) continue;
+      if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > new Date(yr, mo, 0).getDate()) continue;
       const hasEntryAttendance = Boolean(
         cleanTimeVal(entry.amArrival) ||
           cleanTimeVal(entry.amDeparture) ||
@@ -457,7 +489,7 @@ export function consolidateTraineeAttendance(params: {
       (rawRec.pmArrival === '13:00:00' || rawRec.pmArrival === '1:00 PM') &&
       !rawRec.pmArrivalFaceVerified;
 
-    const slotHours = calculate4SlotHours(
+    const slotMinutes = calculate4SlotMinutes(
       rawRec.amArrival,
       rawRec.amDeparture,
       rawRec.pmArrival,
@@ -468,12 +500,6 @@ export function consolidateTraineeAttendance(params: {
       workEndTime
     );
 
-    const hasCompletedPair = Boolean(
-      (rawRec.amArrival && rawRec.amDeparture) ||
-        (rawRec.pmArrival && rawRec.pmDeparture) ||
-        (rawRec.timeIn && safeTimeOut)
-    );
-
     const lateMinutes = calculateLateMinutes(
       rawRec.amArrival || (rawRec.timeIn && !rawRec.pmArrival ? rawRec.timeIn : undefined),
       rawRec.pmArrival,
@@ -481,19 +507,12 @@ export function consolidateTraineeAttendance(params: {
       isBridgePmIn
     );
 
-    // Authoritative hours: whenever Time In & Time Out pairs exist, use slotHours directly (with late minutes already deducted!)
-    // For summary-only legacy rows with no slot timestamps, deduct any known late minutes from stored hours and cap at 8h.
-    const storedHours = Math.min(
-      MAX_DAILY_OJT_HOURS,
-      Math.max(
-        0,
-        Math.round(((Number(rawRec.totalHours) || 0) - (slotHours === 0 && lateMinutes > 0 && Number(rawRec.totalHours) === MAX_DAILY_OJT_HOURS ? lateMinutes / 60 : 0)) * 100) / 100
-      )
-    );
-    const dailyHours =
-      hasCompletedPair || slotHours > 0
-        ? Math.min(MAX_DAILY_OJT_HOURS, slotHours)
-        : storedHours;
+    // Stored totals are only authoritative when legacy rows have no timestamps.
+    const hasPunch = Boolean(rawRec.amArrival || rawRec.amDeparture || rawRec.pmArrival ||
+      rawRec.pmDeparture || rawRec.timeIn || rawRec.timeOut);
+    const renderedMinutes = hasPunch
+      ? slotMinutes
+      : Math.min(MAX_DAILY_OJT_HOURS, Math.max(0, Number(rawRec.totalHours) || 0)) * 60;
 
     const amInMins = rawRec.amArrival ? parseTimeToMinutes(rawRec.amArrival) : null;
     const pmInMins = !isBridgePmIn && rawRec.pmArrival ? parseTimeToMinutes(rawRec.pmArrival) : null;
@@ -541,7 +560,8 @@ export function consolidateTraineeAttendance(params: {
       ...cleanBase,
       timeInGeofenced: rawRec.timeInGeofenced ?? true,
       timeOutGeofenced: hasOutPunch ? (rawRec.timeOutGeofenced ?? true) : true,
-      totalHours: dailyHours,
+      totalHours: minutesToHours(renderedMinutes),
+      renderedMinutes,
       status: normalizedStatus,
       punctuality,
       lateMinutes,
@@ -553,7 +573,7 @@ export function consolidateTraineeAttendance(params: {
   finalizedRecords.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 
   // 5. Aggregate whole-year cumulative totals & separate monthly records
-  let cumulativeHoursRaw = 0;
+  let cumulativeMinutes = 0;
   let totalLateMinutes = 0;
   let presentCount = 0;
   let lateCount = 0;
@@ -562,7 +582,7 @@ export function consolidateTraineeAttendance(params: {
   const monthBuckets = new Map<string, ConsolidatedAttendanceRecord[]>();
 
   for (const rec of finalizedRecords) {
-    cumulativeHoursRaw += rec.totalHours || 0;
+    cumulativeMinutes += rec.renderedMinutes;
     totalLateMinutes += rec.lateMinutes || 0;
     if (rec.punctuality === 'late') lateCount++;
     else presentCount++;
@@ -579,7 +599,7 @@ export function consolidateTraineeAttendance(params: {
       const [yrStr, moStr] = monthKey.split('-');
       const year = parseInt(yrStr, 10);
       const month = parseInt(moStr, 10);
-      const monthHrs = Math.round(monthRecs.reduce((s, r) => s + (r.totalHours || 0), 0) * 100) / 100;
+      const monthHrs = sumRenderedHours(monthRecs);
       const monthLateMins = monthRecs.reduce((s, r) => s + (r.lateMinutes || 0), 0);
       const mPresent = monthRecs.filter((r) => r.punctuality === 'present').length;
       const mLate = monthRecs.filter((r) => r.punctuality === 'late').length;
@@ -649,7 +669,7 @@ export function consolidateTraineeAttendance(params: {
 
   return {
     records: finalizedRecords,
-    cumulativeHours: Math.round(cumulativeHoursRaw * 100) / 100,
+    cumulativeHours: minutesToHours(cumulativeMinutes),
     totalLateMinutes,
     totalRenderedDays: finalizedRecords.length,
     presentCount,

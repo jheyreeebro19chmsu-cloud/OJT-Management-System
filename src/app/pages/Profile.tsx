@@ -1,3 +1,4 @@
+import { sumRenderedHours } from '../utils/ojtAttendanceSummary';
 import { CourseField } from '../components/AcademicFields';
 import {
   User,
@@ -428,7 +429,7 @@ export function Profile() {
     }
   };
 
-  const totalHours = records.reduce((s, r) => s + (r.totalHours || 0), 0);
+  const totalHours = sumRenderedHours(records);
   const presentDays = records.filter((r) => r.status === 'present' || r.status === 'overtime').length;
   const reqHours = Number(employee.requiredHours) || 0;
   const progressPct = reqHours > 0 ? Math.min((totalHours / reqHours) * 100, 100) : 0;
@@ -563,7 +564,7 @@ export function Profile() {
             <div className="flex justify-between text-xs mb-1.5">
               <span className="text-blue-200">OJT Progress</span>
               <span className="text-white font-medium">
-                {totalHours.toFixed(1)} / {employee.requiredHours} hrs ({Math.round(progressPct)}%)
+                {totalHours.toFixed(2)} / {employee.requiredHours} hrs ({Math.round(progressPct)}%)
               </span>
             </div>
             <div className="h-2 bg-blue-700 rounded-full overflow-hidden">
@@ -587,7 +588,7 @@ export function Profile() {
               <p className="text-blue-200 text-xs">Late Days</p>
             </div>
             <div className="bg-white/15 rounded-xl p-2 text-center">
-              <p className="font-bold">{totalHours.toFixed(0)}</p>
+              <p className="font-bold">{totalHours.toFixed(2)}</p>
               <p className="text-blue-200 text-xs">Total Hrs</p>
             </div>
           </div>

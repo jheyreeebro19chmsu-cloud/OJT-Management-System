@@ -1,3 +1,4 @@
+import { withDtrHistory } from '../utils/dtrHistory';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { Employee, TimeRecord, GeofenceZone, AppSettings, Evaluation, EvaluationQuestionnaire, Announcement, HostFeedback, AnnouncementSubmission, AnnouncementComment, HostSupervisor, RequiredDocument, MonitoringReport, MonthlyDttrRecord, TraineeDocuments, TraineeDocumentItem } from '../types';
 import { isWithinNegrosOccidental, calculate4SlotHours, MAX_DAILY_OJT_HOURS } from '../utils/geo';
@@ -1861,42 +1862,7 @@ export async function fetchTimeRecordsForEmployee(
     })();
 
     const [storageRecords, dbRecords] = await Promise.all([storagePromise, dbPromise]);
-    let merged: TimeRecord[];
-    if (storageRecords.length === 0) {
-      merged = dbRecords;
-    } else if (dbRecords.length === 0) {
-      merged = storageRecords;
-    } else {
-      const map = new Map<string, TimeRecord>();
-      for (const s of storageRecords) {
-        if (!s) continue;
-        const dateKey = (s.date || '').split('T')[0].trim();
-        map.set(dateKey, s);
-      }
-      for (const r of dbRecords) {
-        if (!r) continue;
-        const dateKey = (r.date || '').split('T')[0].trim();
-        const existing = map.get(dateKey);
-        if (!existing) {
-          map.set(dateKey, r);
-        } else {
-          map.set(dateKey, {
-            ...existing,
-            ...r,
-            id: r.id && !r.id.startsWith('rec-') ? r.id : existing.id,
-            timeIn: r.timeIn || existing.timeIn,
-            timeOut: r.timeOut || existing.timeOut,
-            amArrival: r.amArrival || existing.amArrival,
-            amDeparture: r.amDeparture || existing.amDeparture,
-            pmArrival: r.pmArrival || existing.pmArrival,
-            pmDeparture: r.pmDeparture || existing.pmDeparture,
-            totalHours: safeMergeRecordHours(r.totalHours, existing.totalHours),
-            notes: r.notes && r.notes.trim() ? r.notes : existing.notes,
-          });
-        }
-      }
-      merged = Array.from(map.values());
-    }
+    const merged = withDtrHistory(storageRecords, dbRecords);
 
     if (merged.length > 0) {
       _empTimeRecordsCache.set(cacheKey, { data: merged, expiresAt: Date.now() + 5000 });
@@ -4300,12 +4266,6 @@ export function transformSupabaseTimeRecord(data: any): TimeRecord {
         amDeparture = safeTimeOut;
       } else if (mins >= 13 * 60 || (mins >= 12 * 60 && pmArrival)) {
         pmDeparture = safeTimeOut;
-        if (amArrival && !amDeparture) {
-          amDeparture = '12:00:00';
-        }
-        if (amArrival && !pmArrival) {
-          pmArrival = '13:00:00';
-        }
       }
     }
   }
@@ -4320,7 +4280,7 @@ export function transformSupabaseTimeRecord(data: any): TimeRecord {
   // Full-day attendance alignment: if trainee has morning arrival and evening departure without separate lunch punches
   const amInMins = amArrival ? parseTimeToMinutes(amArrival) : null;
   const pmOutMins = pmDeparture ? parseTimeToMinutes(pmDeparture) : null;
-  if (amInMins !== null && pmOutMins !== null && amInMins < 12 * 60 && pmOutMins >= 13 * 60) {
+  if (!amDeparture && !pmArrival && amInMins !== null && pmOutMins !== null && amInMins < 12 * 60 && pmOutMins >= 13 * 60) {
     if (!amDeparture) amDeparture = '12:00:00';
     if (!pmArrival) pmArrival = '13:00:00';
   }
@@ -4364,12 +4324,7 @@ export function transformSupabaseTimeRecord(data: any): TimeRecord {
         rawHrs !== undefined && Number.isFinite(rawHrs) && rawHrs >= 0 && rawHrs <= 16
           ? Math.min(MAX_DAILY_OJT_HOURS, Math.round(rawHrs * 100) / 100)
           : 0;
-      const hasCompletedPair = Boolean(
-        (amArrival && amDeparture) ||
-          (pmArrival && pmDeparture) ||
-          (rawTimeIn && safeTimeOut)
-      );
-      if (hasCompletedPair || slotHrs > 0) {
+      if (amArrival || amDeparture || pmArrival || pmDeparture || rawTimeIn || safeTimeOut) {
         return Math.min(MAX_DAILY_OJT_HOURS, slotHrs);
       }
       return rawHrs !== undefined ? safeRaw : undefined;

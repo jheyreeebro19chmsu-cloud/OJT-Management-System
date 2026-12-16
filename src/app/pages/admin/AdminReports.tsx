@@ -1,3 +1,4 @@
+import { consolidateTraineeAttendance, sumRenderedHours } from '../../utils/ojtAttendanceSummary';
 import {
   BarChart2,
   Download,
@@ -198,7 +199,7 @@ function TraineeAvatar({
 }
 
 export function AdminReports() {
-  const { employees, timeRecords, evaluations, settings, currentUser, refreshData } = useApp();
+  const { employees, timeRecords, monthlyDttrs, evaluations, settings, currentUser, refreshData } = useApp();
 
   useEffect(() => {
     refreshData?.({ force: true } as any)?.catch?.(() => {});
@@ -375,16 +376,6 @@ export function AdminReports() {
     });
   }, [traineeEmployees, reportTraineeSearch]);
 
-  const searchedTraineeIds = useMemo(() => {
-    const set = new Set<string>();
-    searchedTraineeEmployees.forEach((e) => {
-      if (e.id) set.add(e.id);
-      if (e.employeeId) set.add(e.employeeId);
-      if (e.email) set.add(e.email.toLowerCase());
-    });
-    return set;
-  }, [searchedTraineeEmployees]);
-
   const activeScopeTrainees = useMemo(() => {
     if (selectedEmpId === 'all') return searchedTraineeEmployees;
     return traineeEmployees.filter((e) => e.id === selectedEmpId || e.employeeId === selectedEmpId);
@@ -401,65 +392,33 @@ export function AdminReports() {
     return selectedEmp ? [selectedEmp, ...searchedTraineeEmployees] : searchedTraineeEmployees;
   }, [selectedEmpId, searchedTraineeEmployees, traineeEmployees]);
 
-  // Attendance records filtered
-  const filteredRecords = useMemo(() => {
-    const defaultAY = settings?.academicYears?.[0] || '2025-2026';
-    const activeAY = settings?.activeAcademicYear || '2026-2027';
-    return timeRecords.filter((r) => {
-      const empIdStr = (r.employeeId || '').toLowerCase();
-      const emp = employees.find(
-        (e) =>
-          e.id === r.employeeId ||
-          e.employeeId === r.employeeId ||
-          (e.email && e.email.toLowerCase() === empIdStr)
-      );
-
-      const isTraineeRec =
-        traineeIds.has(r.employeeId) ||
-        traineeIds.has(empIdStr) ||
-        traineeEmployees.some(
-          (e) =>
-            e.id === r.employeeId ||
-            e.employeeId === r.employeeId ||
-            (e.email && e.email.toLowerCase() === empIdStr)
-        ) ||
-        (emp && isTrainee(emp));
-
-      if (!isTraineeRec) return false;
-
-      const matchMonth = selectedMonth === 'all' || r.date.startsWith(selectedMonth);
-
-      const matchEmp =
-        selectedEmpId === 'all' ||
-        r.employeeId === selectedEmpId ||
-        traineeEmployees.find((e) => e.id === selectedEmpId)?.employeeId === r.employeeId ||
-        traineeEmployees.find((e) => e.id === selectedEmpId)?.email?.toLowerCase() === empIdStr;
-
-      const matchSearch =
-        selectedEmpId !== 'all' ||
-        !reportTraineeSearch.trim() ||
-        searchedTraineeIds.has(r.employeeId) ||
-        searchedTraineeIds.has(empIdStr) ||
-        Boolean(emp && searchedTraineeEmployees.some((e) => e.id === emp.id));
-
-      const recAY = r.academicYear || emp?.academicYear || activeAY || defaultAY;
-      const matchYear = selectedAcademicYear === 'all' || recAY === selectedAcademicYear;
-
-      return matchMonth && matchEmp && matchSearch && matchYear;
+  // Collapse employee aliases and saved DTR snapshots before summing days.
+  const attendanceByTrainee = useMemo(() => {
+    const yearRecords = timeRecords.filter(r =>
+      selectedAcademicYear === 'all' || !r.academicYear || r.academicYear === selectedAcademicYear
+    );
+    return activeScopeTrainees.map(emp => {
+      const employeeIds = [emp.id, emp.employeeId, emp.email];
+      const ids = new Set(employeeIds.filter(Boolean).map(id => id!.trim().toLowerCase()));
+      const records = yearRecords.filter(r => ids.has(r.employeeId?.trim().toLowerCase()));
+      const summary = consolidateTraineeAttendance({
+        employeeIds, timeRecords: records, monthlyDttrs,
+        workStartTime: settings?.workStartTime, workEndTime: settings?.workEndTime,
+        includeLocalBackups: false,
+      });
+      const monthRecs = summary.records.filter(r => selectedMonth === 'all' || r.monthKey === selectedMonth);
+      // Disapproved entries stay visible in the status filter but contribute no time.
+      const disapproved = records.filter(r => r.approvalStatus === 'disapproved' &&
+        (selectedMonth === 'all' || r.date.startsWith(selectedMonth)))
+        .map(r => ({ ...r, employeeId: emp.id, totalHours: 0, renderedMinutes: 0 }));
+      return { emp, summary, monthRecs, disapproved };
     });
-  }, [
-    timeRecords,
-    selectedMonth,
-    selectedEmpId,
-    selectedAcademicYear,
-    settings,
-    traineeIds,
-    traineeEmployees,
-    employees,
-    reportTraineeSearch,
-    searchedTraineeIds,
-    searchedTraineeEmployees,
-  ]);
+  }, [timeRecords, monthlyDttrs, activeScopeTrainees, selectedAcademicYear, selectedMonth,
+      settings?.workStartTime, settings?.workEndTime]);
+
+  const filteredRecords = useMemo(() => attendanceByTrainee
+    .flatMap(({ monthRecs, disapproved }) => [...monthRecs, ...disapproved])
+    .sort((a, b) => b.date.localeCompare(a.date)), [attendanceByTrainee]);
 
   // Daily chart data for attendance
   const dailyData = useMemo(() => {
@@ -475,10 +434,10 @@ export function AdminReports() {
       const day = i + 1;
       const dateStr = `${monthKey}-${String(day).padStart(2, '0')}`;
       const recs = filteredRecords.filter((r) => r.date === dateStr);
-      const totalHrs = recs.reduce((s, r) => s + (r.totalHours || 0), 0);
+      const totalHrs = sumRenderedHours(recs);
       return {
         day: String(day),
-        hours: parseFloat(totalHrs.toFixed(1)),
+        hours: totalHrs,
         present: recs.filter((r) => r.status === 'present' || r.status === 'overtime').length,
         late: recs.filter((r) => r.status === 'late').length,
       };
@@ -487,44 +446,11 @@ export function AdminReports() {
 
   // Per-employee attendance summary with accurate record matching and lifetime/monthly breakdown
   const employeeSummary = useMemo(() => {
-    const activeTrainees = activeScopeTrainees;
-
-    return activeTrainees
-      .map((emp) => {
-        const empIdLower = (emp.id || '').toLowerCase().trim();
-        const studentIdLower = (emp.employeeId || '').toLowerCase().trim();
-        const emailLower = (emp.email || '').toLowerCase().trim();
-
-        // Month-filtered records for this trainee
-        const monthRecs = filteredRecords.filter((r) => {
-          const rEmp = (r.employeeId || '').toLowerCase().trim();
-          return (
-            (empIdLower && rEmp === empIdLower) ||
-            (studentIdLower && rEmp === studentIdLower) ||
-            (emailLower && rEmp === emailLower)
-          );
-        });
-
-        // Lifetime / Academic-Year records for this trainee (for all-time rendered & percentage completion)
-        const allEmpRecs = timeRecords.filter((r) => {
-          const rEmp = (r.employeeId || '').toLowerCase().trim();
-          const matchYear =
-            selectedAcademicYear === 'all' ||
-            !r.academicYear ||
-            r.academicYear === selectedAcademicYear ||
-            r.academicYear === settings?.activeAcademicYear;
-          return (
-            matchYear &&
-            ((empIdLower && rEmp === empIdLower) ||
-              (studentIdLower && rEmp === studentIdLower) ||
-              (emailLower && rEmp === emailLower))
-          );
-        });
-
-        const calculatedHours = allEmpRecs.reduce((s, r) => s + (Number(r.totalHours) || 0), 0);
-        const directHours = Number(emp.renderedHours) || Number((emp.registrationLocation as any)?.renderedHours) || 0;
-        const allTotalHours = Math.max(calculatedHours, directHours);
-        const monthTotalHours = Math.max(monthRecs.reduce((s, r) => s + (Number(r.totalHours) || 0), 0), (monthRecs.length > 0 ? 0 : Math.round(directHours * 0.35)));
+    return attendanceByTrainee
+      .map(({ emp, summary, monthRecs }) => {
+        const allEmpRecs = summary.records;
+        const allTotalHours = summary.cumulativeHours;
+        const monthTotalHours = sumRenderedHours(monthRecs);
         const requiredHours = Number(emp.requiredHours) || 600;
         const progress = Math.min(100, Math.max(0, (allTotalHours / requiredHours) * 100));
         const remainingHours = Math.max(0, requiredHours - allTotalHours);
@@ -533,7 +459,7 @@ export function AdminReports() {
         const late = monthRecs.filter((r) => r.status === 'late').length;
         const allPresent = allEmpRecs.filter((r) => r.status === 'present' || r.status === 'overtime').length;
         const allLate = allEmpRecs.filter((r) => r.status === 'late').length;
-        const absent = Math.max(0, 22 - monthRecs.length);
+        const absent = monthRecs.filter(r => r.status === 'absent').length;
 
         return {
           emp,
@@ -553,7 +479,7 @@ export function AdminReports() {
         };
       })
       .sort((a, b) => b.allTotalHours - a.allTotalHours || b.monthTotalHours - a.monthTotalHours);
-  }, [filteredRecords, timeRecords, activeScopeTrainees, selectedAcademicYear, settings]);
+  }, [attendanceByTrainee]);
 
   const filteredEmployeeSummary = useMemo(() => {
     let list = employeeSummary;
@@ -591,7 +517,7 @@ export function AdminReports() {
     }
   }, [traineePage, totalTraineePages]);
 
-  const totalHours = filteredRecords.reduce((s, r) => s + (r.totalHours || 0), 0);
+  const totalHours = sumRenderedHours(filteredRecords);
   const presentCount = filteredRecords.filter((r) => r.status === 'present' || r.status === 'overtime').length;
   const lateCount = filteredRecords.filter((r) => r.status === 'late').length;
   const avgHoursPerDay = filteredRecords.length > 0 ? totalHours / filteredRecords.length : 0;
@@ -1594,7 +1520,7 @@ export function AdminReports() {
                   <Clock size={16} />
                 </div>
               </div>
-              <div className="text-xl sm:text-2xl font-bold text-gray-800">{totalHours.toFixed(1)}h</div>
+              <div className="text-xl sm:text-2xl font-bold text-gray-800">{totalHours.toFixed(2)}h</div>
               <p className="text-xs text-gray-400 mt-1">This month</p>
             </div>
 
@@ -1867,9 +1793,9 @@ export function AdminReports() {
                           <div className="min-w-[150px] max-w-[200px]">
                             <div className="flex justify-between items-baseline mb-1">
                               <span className="font-black text-blue-700 text-sm">
-                                {allTotalHours.toFixed(1)}h{' '}
+                                {allTotalHours.toFixed(2)}h{' '}
                                 <span className="text-[10.5px] font-medium text-slate-500">
-                                  ({monthTotalHours.toFixed(1)}h mo.)
+                                  ({monthTotalHours.toFixed(2)}h mo.)
                                 </span>
                               </span>
                               <span className="font-black text-slate-900 text-xs px-1.5 py-0.2 bg-slate-100 rounded border border-slate-200">
@@ -1891,7 +1817,7 @@ export function AdminReports() {
                               />
                             </div>
                             <p className="text-[10.5px] text-slate-500 mt-1 font-medium">
-                              {requiredHours}h required • <span className="font-bold text-slate-700">{remainingHours.toFixed(1)}h left</span>
+                              {requiredHours}h required • <span className="font-bold text-slate-700">{remainingHours.toFixed(2)}h left</span>
                             </p>
                           </div>
                         </td>
@@ -2252,7 +2178,7 @@ export function AdminReports() {
                             {record.timeOut ? formatTime(record.timeOut) : '—'}
                           </td>
                           <td className="px-4 py-2 text-center text-xs font-semibold text-blue-700">
-                            {record.totalHours ? `${record.totalHours.toFixed(1)}h` : '—'}
+                            {record.totalHours ? `${record.totalHours.toFixed(2)}h` : '—'}
                           </td>
                           <td className="px-4 py-2 text-center">
                             <span
@@ -2799,11 +2725,11 @@ export function AdminReports() {
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   <div className="p-3 bg-blue-50/60 border border-blue-100 rounded-xl text-center">
                     <p className="text-[10px] uppercase font-bold text-blue-600">Total Rendered</p>
-                    <p className="text-lg font-black text-blue-900 mt-0.5">{selectedTraineeModal.stats.allTotalHours.toFixed(1)}h</p>
+                    <p className="text-lg font-black text-blue-900 mt-0.5">{selectedTraineeModal.stats.allTotalHours.toFixed(2)}h</p>
                   </div>
                   <div className="p-3 bg-emerald-50/60 border border-emerald-100 rounded-xl text-center">
                     <p className="text-[10px] uppercase font-bold text-emerald-600">This Month</p>
-                    <p className="text-lg font-black text-emerald-900 mt-0.5">{selectedTraineeModal.stats.monthTotalHours.toFixed(1)}h</p>
+                    <p className="text-lg font-black text-emerald-900 mt-0.5">{selectedTraineeModal.stats.monthTotalHours.toFixed(2)}h</p>
                   </div>
                   <div className="p-3 bg-gray-50 border border-gray-200 rounded-xl text-center">
                     <p className="text-[10px] uppercase font-bold text-gray-500">Required Hours</p>
@@ -2828,8 +2754,8 @@ export function AdminReports() {
                     />
                   </div>
                   <div className="flex justify-between text-[11px] text-gray-400 mt-1">
-                    <span>{selectedTraineeModal.stats.allTotalHours.toFixed(1)} hours completed</span>
-                    <span>{selectedTraineeModal.stats.remainingHours.toFixed(1)} hours remaining</span>
+                    <span>{selectedTraineeModal.stats.allTotalHours.toFixed(2)} hours completed</span>
+                    <span>{selectedTraineeModal.stats.remainingHours.toFixed(2)} hours remaining</span>
                   </div>
                 </div>
 

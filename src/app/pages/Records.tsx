@@ -22,7 +22,7 @@ import { useApp } from '../store/AppContext';
 import * as supabaseService from '../services/supabaseService';
 import type { MonthlyDttrRecord, TimeRecord } from '../types';
 import { formatTime, formatRenderedHours, MAX_DAILY_OJT_HOURS } from '../utils/geo';
-import { consolidateTraineeAttendance, formatLateDuration } from '../utils/ojtAttendanceSummary';
+import { consolidateTraineeAttendance, sumRenderedHours, formatLateDuration } from '../utils/ojtAttendanceSummary';
 import { MonthlyDTTRView } from '../components/MonthlyDTTRView';
 import { getPaginationWindow } from '../utils/pagination';
 
@@ -383,7 +383,7 @@ export function Records() {
 
   // Filtered period subtotal (used only for the Log History period filter bar below)
   const filteredPeriodHours = useMemo(
-    () => Math.round(filteredRecords.reduce((s, r) => s + (r.totalHours || 0), 0) * 100) / 100,
+    () => sumRenderedHours(filteredRecords),
     [filteredRecords]
   );
 

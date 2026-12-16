@@ -1,3 +1,4 @@
+import { calculate4SlotHours, parseTimeToMinutes } from '../src/app/utils/dtrTime.js';
 import { createClient } from '@supabase/supabase-js';
 
 const SUPABASE_URL = process.env.VITE_SUPABASE_URL || 'https://wooighmdckuoebsuegzz.supabase.co';
@@ -72,39 +73,6 @@ async function resolveToUuid(empId) {
   return raw;
 }
 
-function parseTimeToExactMinutes(t) {
-  if (!t || typeof t !== 'string') return null;
-  const trimmed = t.trim();
-  const match = trimmed.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i);
-  if (!match) return null;
-  let h = parseInt(match[1], 10);
-  const m = parseInt(match[2], 10);
-  const s = match[3] ? parseInt(match[3], 10) : 0;
-  const ampm = (match[4] || '').toUpperCase();
-  if (ampm === 'PM' && h !== 12) h += 12;
-  if (ampm === 'AM' && h === 12) h = 0;
-  return h * 60 + m + (Number.isFinite(s) ? s / 60 : 0);
-}
-
-function parseTimeToMinutes(t) {
-  if (!t || typeof t !== 'string') return null;
-  t = t.trim();
-  const match12 = t.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)$/i);
-  if (match12) {
-    let h = parseInt(match12[1], 10);
-    const m = parseInt(match12[2], 10);
-    const ampm = match12[3].toUpperCase();
-    if (ampm === 'PM' && h !== 12) h += 12;
-    if (ampm === 'AM' && h === 12) h = 0;
-    return h * 60 + m;
-  }
-  const match24 = t.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
-  if (match24) {
-    return parseInt(match24[1], 10) * 60 + parseInt(match24[2], 10);
-  }
-  return null;
-}
-
 function format12h(t) {
   if (!t || typeof t !== 'string') return '';
   const trimmed = t.trim();
@@ -119,7 +87,7 @@ function format12h(t) {
   return `${hh}:${String(m).padStart(2, '0')} ${ampm}`;
 }
 
-function enrichRecordWithSlots(row) {
+export function enrichRecordWithSlots(row) {
   if (!row) return row;
   const slots = extractSlotNotes(row.notes);
   const rawTimeIn = row.time_in || row.timeIn;
@@ -130,7 +98,7 @@ function enrichRecordWithSlots(row) {
 
   const amArrival = slots.amArrival || row.amArrival || row.am_arrival || (timeInMins !== null && timeInMins < 12 * 60 ? rawTimeIn : undefined);
   let amDeparture = slots.amDeparture || row.amDeparture || row.am_departure || undefined;
-  const pmArrival = slots.pmArrival || row.pmArrival || row.pm_arrival || (timeInMins !== null && timeInMins >= 12 * 60 && !amArrival ? rawTimeIn : undefined);
+  let pmArrival = slots.pmArrival || row.pmArrival || row.pm_arrival || (timeInMins !== null && timeInMins >= 12 * 60 && !amArrival ? rawTimeIn : undefined);
   let pmDeparture =
     slots.pmDeparture ||
     row.pmDeparture ||
@@ -154,50 +122,17 @@ function enrichRecordWithSlots(row) {
   // Auto bridge lunch break for full day continuous attendance
   const amInMins = parseTimeToMinutes(amArrival);
   const pmOutMins = parseTimeToMinutes(pmDeparture);
-  if (amInMins !== null && pmOutMins !== null && amInMins < 12 * 60 && pmOutMins >= 13 * 60) {
+  if (!amDeparture && !pmArrival && amInMins !== null && pmOutMins !== null && amInMins < 12 * 60 && pmOutMins >= 13 * 60) {
     if (!amDeparture) amDeparture = '12:00:00';
     if (!pmArrival) pmArrival = '13:00:00';
   }
 
   // Recompute realistic hours from AM [8:00-12:00] & PM [13:00-17:00] slots (deducting late arrivals, max 8 hrs/day)
   const rawStoredHours = row.total_hours != null ? Number(row.total_hours) : (row.totalHours != null ? Number(row.totalHours) : 0);
-  let computedMinutes = 0;
-  let subMinuteTest = false;
-  const amInExact = parseTimeToExactMinutes(amArrival);
-  const amOutExact = parseTimeToExactMinutes(amDeparture);
-  const pmInExact = parseTimeToExactMinutes(pmArrival);
-  const pmOutExact = parseTimeToExactMinutes(pmDeparture);
-  if (amInExact !== null && amOutExact !== null && amOutExact > amInExact) {
-    const rawAm = amOutExact - amInExact;
-    if (rawAm > 0 && rawAm < 0.6) subMinuteTest = true;
-    if (pmInExact === null && pmOutExact === null && amInExact < 12 * 60 && amOutExact > 13 * 60) {
-      computedMinutes +=
-        Math.max(0, Math.min(amOutExact, 12 * 60) - Math.max(amInExact, 8 * 60)) +
-        Math.max(0, Math.min(amOutExact, 17 * 60) - Math.max(amInExact, 13 * 60));
-    } else if (amOutExact > 8 * 60 && amInExact < 12 * 60) {
-      computedMinutes += Math.max(0, Math.min(amOutExact, 12 * 60) - Math.max(amInExact, 8 * 60));
-    } else if (amOutExact <= 8 * 60) {
-      computedMinutes += Math.min(240, rawAm);
-    }
-  }
-  if (pmInExact !== null && pmOutExact !== null && pmOutExact > pmInExact) {
-    const rawPm = pmOutExact - pmInExact;
-    if (rawPm > 0 && rawPm < 0.6) subMinuteTest = true;
-    if (pmOutExact > 13 * 60 && pmInExact < 17 * 60) {
-      computedMinutes += Math.max(0, Math.min(pmOutExact, 17 * 60) - Math.max(pmInExact, 13 * 60));
-    } else if (pmInExact >= 17 * 60 && computedMinutes === 0 && amInExact === null) {
-      computedMinutes += Math.min(240, rawPm);
-    }
-  }
-  const hasCompletedPair =
-    (amInExact !== null && amOutExact !== null && amOutExact > amInExact) ||
-    (pmInExact !== null && pmOutExact !== null && pmOutExact > pmInExact);
-  const slotHours =
-    (computedMinutes > 0 && computedMinutes < 0.6) || (computedMinutes === 0 && subMinuteTest)
-      ? 0.01
-      : Math.min(8, Math.round((computedMinutes / 60) * 100) / 100);
+  const hasPunch = Boolean(amArrival || amDeparture || pmArrival || pmDeparture || rawTimeIn || rawTimeOut);
+  const slotHours = calculate4SlotHours(amArrival, amDeparture, pmArrival, pmDeparture, rawTimeIn, safeTimeOut);
   const safeStoredHours = rawStoredHours > 16 || rawStoredHours < 0 ? 0 : Math.min(8, Math.round(rawStoredHours * 100) / 100);
-  const resolvedTotalHours = hasCompletedPair ? slotHours : safeStoredHours;
+  const resolvedTotalHours = hasPunch ? slotHours : safeStoredHours;
 
   return {
     ...row,

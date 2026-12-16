@@ -1,3 +1,4 @@
+import { consolidateTraineeAttendance, sumRenderedHours } from '../utils/ojtAttendanceSummary';
 import {
   BarChart3,
   Users,
@@ -78,8 +79,8 @@ function formatMetricHours(val: number | string | undefined | null): string {
   if (val === undefined || val === null || val === '') return '0';
   const num = Number(val);
   if (isNaN(num)) return '0';
-  const rounded = Math.round(num * 10) / 10;
-  return rounded % 1 === 0 ? rounded.toString() : rounded.toFixed(1);
+  const rounded = Math.round(num * 100) / 100;
+  return rounded % 1 === 0 ? rounded.toString() : rounded.toFixed(2);
 }
 
 const getStoredSeenAnnouncements = (key: string): Set<string> => {
@@ -113,6 +114,7 @@ export function Dashboard() {
     getActiveAnnouncements,
     employees,
     timeRecords: contextTimeRecords,
+    monthlyDttrs,
     evaluations,
     hostFeedback,
     updateEmployee,
@@ -228,19 +230,21 @@ export function Dashboard() {
     const completed = studentEmployees.filter((s: any) => s.applicationStatus === 'completed' || s.approvalStatus === 'completed').length;
     const cancelled = studentEmployees.filter((s: any) => s.applicationStatus === 'cancelled' || s.approvalStatus === 'cancelled').length;
 
-    let totalRenderedHours = 0;
-    if (activeCohortRecords && activeCohortRecords.length > 0) {
-      totalRenderedHours = activeCohortRecords.reduce((sum, r) => {
-        const hours = Number(r.totalHours || (r as any).total_hours || (r as any).hours_rendered) || 0;
-        return sum + hours;
-      }, 0);
-    }
+    const totalRenderedHours = sumRenderedHours(studentEmployees.flatMap(student =>
+      consolidateTraineeAttendance({
+        timeRecords: activeCohortRecords,
+        monthlyDttrs,
+        employeeIds: [student.id, student.employeeId, student.email],
+        includeLocalBackups: false,
+        workStartTime: settings.workStartTime,
+        workEndTime: settings.workEndTime,
+      }).records
+    ));
 
     const totalRequiredHours = Math.round(
       studentEmployees.reduce((sum, s) => sum + (Number(s.requiredHours) || 600), 0) * 10
     ) / 10;
-    totalRenderedHours = Math.round(totalRenderedHours * 10) / 10;
-    const totalRemainingHours = Math.max(0, Math.round((totalRequiredHours - totalRenderedHours) * 10) / 10);
+    const totalRemainingHours = Math.max(0, Math.round((totalRequiredHours - totalRenderedHours) * 100) / 100);
 
     return {
       total_applications: totalApplications,
@@ -256,7 +260,7 @@ export function Dashboard() {
       total_remaining_hours: totalRemainingHours,
       unique_students: totalApplications,
     };
-  }, [studentEmployees, activeCohortRecords]);
+  }, [studentEmployees, activeCohortRecords, monthlyDttrs, settings.workStartTime, settings.workEndTime]);
 
   // Recent Time Records and Enrolled Trainees
   const recentRecords = useMemo(() => {
@@ -662,7 +666,7 @@ export function Dashboard() {
     return () => clearInterval(t);
   }, []);
 
-  const totalHoursRendered = allRecords.reduce((sum, r) => sum + (r.totalHours || 0), 0);
+  const totalHoursRendered = sumRenderedHours(allRecords);
   const traineeNotifications = useMemo(() => {
     if (isAdmin) return [];
     return computeTraineeOjtNotifications(currentEmp, todayRecord, totalHoursRendered, currentTime);
@@ -1516,11 +1520,8 @@ export function Dashboard() {
         <AnimatePresence>
           {selectedStudentForModal && (() => {
             const target = selectedStudentForModal;
-            const empRecords = contextTimeRecords
-              .filter((r) => r.employeeId === target.id || r.employeeId === target.employeeId)
-              .sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
-
-            const totalRendered = empRecords.reduce((sum, r) => sum + (Number(r.totalHours) || 0), 0);
+            const empRecords = getEmployeeRecords(target.id || target.employeeId);
+            const totalRendered = sumRenderedHours(empRecords);
             const required = Number(target.requiredHours) || 600;
             const progressPercent = Math.min(100, Math.round((totalRendered / required) * 100));
             const remainingHours = Math.max(0, required - totalRendered);
@@ -1603,12 +1604,12 @@ export function Dashboard() {
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                       <div className="bg-blue-50/70 border border-blue-100 rounded-2xl p-3.5 text-center">
                         <p className="text-[11px] font-bold uppercase tracking-wider text-blue-600">Rendered</p>
-                        <p className="text-xl font-black text-blue-900 mt-0.5">{totalRendered.toFixed(1)}h</p>
+                        <p className="text-xl font-black text-blue-900 mt-0.5">{totalRendered.toFixed(2)}h</p>
                         <p className="text-[10px] text-blue-500 font-medium">{progressPercent}% done</p>
                       </div>
                       <div className="bg-slate-50 border border-slate-200/70 rounded-2xl p-3.5 text-center">
                         <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Remaining</p>
-                        <p className="text-xl font-black text-slate-800 mt-0.5">{remainingHours.toFixed(1)}h</p>
+                        <p className="text-xl font-black text-slate-800 mt-0.5">{remainingHours.toFixed(2)}h</p>
                         <p className="text-[10px] text-slate-400 font-medium">of {required}h req.</p>
                       </div>
                       <div className="bg-emerald-50/70 border border-emerald-100 rounded-2xl p-3.5 text-center">
@@ -2453,7 +2454,7 @@ export function Dashboard() {
                     </h3>
                     <p className="text-xs text-emerald-100 mt-0.5">
                       AM: {formatTime(displayAmIn || '')} – {formatTime(displayAmOut || '')} &bull; PM: {formatTime(displayPmIn || '')} – {formatTime(displayPmOut || '')}
-                      {todayRecord?.totalHours ? ` (${todayRecord.totalHours.toFixed(1)} hrs rendered)` : ''}
+                      {todayRecord?.totalHours ? ` (${todayRecord.totalHours.toFixed(2)} hrs rendered)` : ''}
                     </p>
                   </div>
                 </div>
@@ -2734,7 +2735,7 @@ export function Dashboard() {
           />
         </div>
         <div className="flex justify-between mt-2">
-          <span className="text-xs text-gray-500">{totalHoursRendered.toFixed(1)} hrs rendered</span>
+          <span className="text-xs text-gray-500">{totalHoursRendered.toFixed(2)} hrs rendered</span>
           <span className="text-xs text-gray-500">{requiredHours > 0 ? `${requiredHours} hrs required` : 'N/A'}</span>
         </div>
         {employee && (
