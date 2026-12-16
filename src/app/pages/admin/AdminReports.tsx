@@ -198,7 +198,7 @@ function TraineeAvatar({
 }
 
 export function AdminReports() {
-  const { employees, timeRecords, evaluations, approveTimeRecord, disapproveTimeRecord, addTimeRecord, settings, currentUser, refreshData } = useApp();
+  const { employees, timeRecords, evaluations, settings, currentUser, refreshData } = useApp();
 
   useEffect(() => {
     refreshData?.({ force: true } as any)?.catch?.(() => {});
@@ -272,7 +272,6 @@ export function AdminReports() {
     } catch {}
   };
   const [selectedApprovalStatus, setSelectedApprovalStatus] = useState<'all' | 'pending' | 'approved' | 'disapproved'>('all');
-  const [approvalNotice, setApprovalNotice] = useState<string | null>(null);
   const [reportTraineeSearch, setReportTraineeSearch] = useState('');
 
   // Trainee Rendering Progress Data Table State
@@ -652,39 +651,6 @@ export function AdminReports() {
     return map;
   }, [employees]);
 
-  const handleApproveAllPending = () => {
-    const pending = filteredRecords.filter((r) => !r.approvalStatus || r.approvalStatus === 'pending');
-    if (pending.length === 0) return;
-    if (window.confirm(`Approve all ${pending.length} pending time record(s)?`)) {
-      pending.forEach((r) => approveTimeRecord(r.id, 'Instructor'));
-      setApprovalNotice(`✓ Approved all ${pending.length} pending time records!`);
-      setTimeout(() => setApprovalNotice(null), 5000);
-    }
-  };
-
-  const handleDisapproveAllPending = () => {
-    const pending = filteredRecords.filter((r) => !r.approvalStatus || r.approvalStatus === 'pending');
-    if (pending.length === 0) return;
-    if (window.confirm(`Disapprove all ${pending.length} pending time record(s)?`)) {
-      pending.forEach((r) => disapproveTimeRecord(r.id));
-      setApprovalNotice(`✕ Disapproved all ${pending.length} pending time records.`);
-      setTimeout(() => setApprovalNotice(null), 5000);
-    }
-  };
-
-
-  const handleApproveWithFeedback = (recId: string, traineeName: string) => {
-    approveTimeRecord(recId, 'Instructor');
-    setApprovalNotice(`✓ Attendance record for ${traineeName} marked as Approved! System successfully changed the DTR Approval status from "Approve/Reject" buttons to a green "Approved".`);
-    setTimeout(() => setApprovalNotice(null), 6000);
-  };
-
-  const handleDisapproveWithFeedback = (recId: string, traineeName: string) => {
-    disapproveTimeRecord(recId);
-    setApprovalNotice(`✕ Attendance record for ${traineeName} marked as Disapproved.`);
-    setTimeout(() => setApprovalNotice(null), 6000);
-  };
-
   // Evaluation dataset calculation
   const evaluationByEmpKey = useMemo(() => {
     const map = new Map<string, Evaluation>();
@@ -806,7 +772,7 @@ export function AdminReports() {
 
   // Attendance CSV Export
   const exportAttendanceCsv = () => {
-    const headers = ['Date', 'Trainee', 'Time In', 'Time Out', 'Hours', 'Status', 'Face Verified', 'Geofenced', 'DTR Approval'];
+    const headers = ['Date', 'Trainee', 'Time In', 'Time Out', 'Hours', 'Status', 'Face Verified', 'Geofenced', 'Approval status'];
     const rows = filteredRecords.map((record) => {
       const employee = employees.find((e) => e.id === record.employeeId);
       return [
@@ -1656,7 +1622,7 @@ export function AdminReports() {
 
             <div className="bg-white p-3.5 sm:p-5 rounded-2xl shadow-sm border border-gray-100">
               <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-medium text-gray-500">DTR Approval Status</span>
+                <span className="text-xs font-medium text-gray-500">Approval status Status</span>
                 <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
                   <CheckCircle size={16} />
                 </div>
@@ -2184,48 +2150,8 @@ export function AdminReports() {
                   </button>
                 </div>
 
-                {/* Bulk Quick Actions & Demo Generator */}
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {pendingApprovalCount > 0 && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={handleApproveAllPending}
-                        title="Approve all visible pending records"
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-xs transition-colors cursor-pointer"
-                      >
-                        <CheckCircle size={12} /> Approve All Pending
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleDisapproveAllPending}
-                        title="Disapprove all visible pending records"
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-xl shadow-xs transition-colors cursor-pointer"
-                      >
-                        <XCircle size={12} /> Disapprove All Pending
-                      </button>
-                    </>
-                  )}
-                </div>
               </div>
             </div>
-
-            {/* Approval Live Feedback Banner */}
-            {approvalNotice && (
-              <div className="mx-4 mt-3 p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs font-bold flex items-center justify-between shadow-xs">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
-                  <span>{approvalNotice}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setApprovalNotice(null)}
-                  className="text-emerald-600 hover:text-emerald-800 p-1 cursor-pointer"
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            )}
 
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -2238,7 +2164,7 @@ export function AdminReports() {
                     <th className="px-4 py-2 text-center">Hours</th>
                     <th className="px-4 py-2 text-center">Status</th>
                     <th className="px-4 py-2 text-center">Verified</th>
-                    <th className="px-4 py-2 text-center">DTR Approval</th>
+                    <th className="px-4 py-2 text-center">Approval status</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2364,48 +2290,15 @@ export function AdminReports() {
                                   <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200 shadow-2xs">
                                     <CheckCircle size={12} className="text-emerald-600" /> Approved
                                   </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDisapproveWithFeedback(record.id, displayName || 'Trainee')}
-                                    title="Change status to Disapproved"
-                                    className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[10px] font-bold text-gray-400 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 rounded-md transition-all cursor-pointer"
-                                  >
-                                    Disapprove
-                                  </button>
                                 </div>
                               ) : approvalStatus === 'disapproved' ? (
                                 <div className="inline-flex items-center gap-1">
                                   <span className="inline-flex items-center gap-1 text-xs font-bold text-rose-700 bg-rose-50 px-2.5 py-1 rounded-full border border-rose-200 shadow-2xs">
                                     <XCircle size={12} className="text-rose-600" /> Disapproved
                                   </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleApproveWithFeedback(record.id, displayName || 'Trainee')}
-                                    title="Change status to Approved"
-                                    className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[10px] font-bold text-gray-400 hover:text-emerald-600 hover:bg-emerald-50 border border-transparent hover:border-emerald-200 rounded-md transition-all cursor-pointer"
-                                  >
-                                    Approve
-                                  </button>
                                 </div>
                               ) : (
-                                <div className="inline-flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleApproveWithFeedback(record.id, displayName || 'Trainee')}
-                                    title="Approve DTR"
-                                    className="inline-flex items-center gap-1 px-3 py-1 text-xs font-bold bg-[#16a34a] hover:bg-[#15803d] text-white rounded-full shadow-xs transition-colors cursor-pointer"
-                                  >
-                                    <CheckCircle size={12} /> Approve
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDisapproveWithFeedback(record.id, displayName || 'Trainee')}
-                                    title="Reject DTR"
-                                    className="inline-flex items-center gap-1 px-3 py-1 text-xs font-bold bg-[#dc2626] hover:bg-[#b91c1c] text-white rounded-full shadow-xs transition-colors cursor-pointer"
-                                  >
-                                    <XCircle size={12} /> Reject
-                                  </button>
-                                </div>
+                                <span className="text-xs font-semibold text-amber-700">Pending</span>
                               )}
                             </div>
                           </td>

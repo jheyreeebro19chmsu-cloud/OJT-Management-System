@@ -548,53 +548,6 @@ export function Dashboard() {
       .catch((err) => console.warn('Dashboard background upload notice:', err));
   };
 
-  const handleLinkStudent = async () => {
-    const queryTerm = searchId.trim();
-    if (!queryTerm) return;
-    setIsLinking(true);
-
-    try {
-      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(queryTerm);
-      let query = supabase.from('employees').select('id, name, employee_id, email');
-      if (isUuid) {
-        query = query.or(`id.eq.${queryTerm},employee_id.ilike.%${queryTerm}%`);
-      } else {
-        query = query.or(`employee_id.ilike.%${queryTerm}%,email.ilike.%${queryTerm}%,name.ilike.%${queryTerm}%`);
-      }
-      const { data: students, error: sErr } = await query.limit(1);
-
-      if (sErr || !students || students.length === 0) {
-        toast.error('Student not found by ID, email, or name.');
-        return;
-      }
-
-      const student = students[0];
-      const instructorUuid = currentUser?.id;
-
-      // Update instructor_id in Supabase employees table
-      const { error: linkErr } = await supabase
-        .from('employees')
-        .update({
-          instructor_id: instructorUuid,
-          linked_at: new Date().toISOString(),
-        })
-        .eq('id', student.id);
-
-      if (linkErr) throw linkErr;
-
-      updateEmployee(student.id, {
-        instructorId: instructorUuid,
-        linkedAt: new Date().toISOString(),
-      });
-
-      toast.success(`${student.name} linked successfully!`);
-      setSearchId('');
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to link student');
-    } finally {
-      setIsLinking(false);
-    }
-  };
 
   // Derive pending apps directly from AppContext `employees` + merge cloud document store so Instructor sees live uploaded doc counts
   const [cloudPendingDocsMap, setCloudPendingDocsMap] = useState<Record<string, any>>({});
@@ -673,97 +626,6 @@ export function Dashboard() {
     }
   }, [isAdmin, employees, cloudPendingDocsMap]);
 
-  const handleApproveHte = async (request: any) => {
-    setProcessingId(request.id);
-    try {
-      const { error } = await supabase
-        .from('hte_student_access')
-        .update({ status: 'approved', approved_at: new Date().toISOString() })
-        .eq('id', request.id);
-      if (error) throw error;
-      setHteRequests((prev) => prev.map((r) => (r.id === request.id ? { ...r, status: 'approved' } : r)));
-      toast.success('HTE access approved');
-    } catch (err: any) {
-      toast.error(err.message);
-    } finally {
-      setProcessingId(null);
-    }
-  };
-
-  const handleApprove = async (student: Employee) => {
-    setProcessingId(student.id);
-    try {
-      const isUuidVal = (val?: string) => Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-      const resolvedInstructorId =
-        currentUser?.id && isUuidVal(currentUser.id)
-          ? currentUser.id
-          : employee?.id && isUuidVal(employee.id)
-          ? employee.id
-          : student.instructorId && isUuidVal(student.instructorId)
-          ? student.instructorId
-          : null;
-
-      const { error } = await supabase
-        .from('employees')
-        .update({
-          application_status: 'approved',
-          active: true,
-          instructor_id: resolvedInstructorId,
-        })
-        .eq('id', student.id);
-      if (error) throw error;
-
-      updateEmployee(student.id, {
-        active: true,
-        approvalStatus: 'approved',
-        applicationStatus: 'approved',
-        instructorId: resolvedInstructorId || undefined,
-        linkedAt: new Date().toISOString(),
-      });
-
-      setPendingApps((prev) => prev.filter((a) => a.id !== student.id));
-
-      // Notify student via Resend
-      await sendWelcomeEmail(student.email, student.name);
-      toast.success('Application approved! Student notified.');
-    } catch (err: any) {
-      toast.error('Error: ' + err.message);
-    } finally {
-      setProcessingId(null);
-    }
-  };
-
-  const handleReject = async (student: Employee) => {
-    setProcessingId(student.id);
-    try {
-      const { error } = await supabase
-        .from('employees')
-        .update({ application_status: 'rejected' })
-        .eq('id', student.id);
-      if (error) throw error;
-
-      setPendingApps((prev) => prev.filter((a) => a.id !== student.id));
-      toast.success('Application rejected.');
-    } catch (err: any) {
-      toast.error('Error: ' + err.message);
-    } finally {
-      setProcessingId(null);
-    }
-  };
-
-  const handleRejectHte = async (request: any) => {
-    setProcessingId(request.id);
-    try {
-      const { error } = await supabase.from('hte_student_access').update({ status: 'rejected' }).eq('id', request.id);
-      if (error) throw error;
-      setHteRequests((prev) => prev.filter((r) => r.id !== request.id));
-      toast.success('HTE access rejected');
-    } catch (err: any) {
-      toast.error(err.message);
-    } finally {
-      setProcessingId(null);
-    }
-  };
 
   const activeAnnouncements = useMemo(() => {
     return getActiveAnnouncements(isAdmin ? 'admin' : 'employee').filter(
@@ -1099,7 +961,7 @@ export function Dashboard() {
                 <div>
                   <h3 className="font-bold text-gray-900 text-base">Pending Trainee Approvals &amp; HTE Deployment</h3>
                   <p className="text-xs text-amber-900/80 mt-0.5">
-                    Check each trainee&apos;s uploaded OJT documents first, then enroll and deploy them to their designated HTE
+                    Check trainee documents and track each application’s status.
                   </p>
                 </div>
               </div>
@@ -1166,35 +1028,10 @@ export function Dashboard() {
                         type="button"
                         onClick={() => navigate(`/admin/employees?tab=pending&review=${encodeURIComponent(app.id)}`)}
                         className="flex-1 py-1.5 px-2 bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-bold rounded-lg transition-colors shadow-xs cursor-pointer text-center inline-flex items-center justify-center gap-1"
-                        title="View and check trainee's uploaded OJT documents before enrolling"
+                        title="View submitted documents or approve and deploy the trainee"
                       >
                         <Eye size={12} />
-                        <span>Check Docs</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/admin/employees?tab=pending&deploy=${encodeURIComponent(app.id)}`)}
-                        className={`flex-1 py-1.5 px-2 text-[11px] font-bold rounded-lg transition-colors shadow-xs cursor-pointer text-center inline-flex items-center justify-center gap-1 ${
-                          appDocsVerified
-                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                            : 'bg-slate-200 hover:bg-slate-300 text-slate-700 border border-slate-300'
-                        }`}
-                        title={
-                          appDocsVerified
-                            ? 'Enroll & deploy trainee to a designated HTE'
-                            : 'Must check & approve uploaded documents first before enrolling & deploying'
-                        }
-                      >
-                        {appDocsVerified ? <Building size={12} /> : <Lock size={11} />}
-                        <span>Enroll &amp; Deploy</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleReject(app)}
-                        disabled={!!processingId}
-                        className="py-1.5 px-2.5 bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-bold rounded-lg transition-colors border border-red-200 disabled:opacity-50 cursor-pointer"
-                      >
-                        Reject
+                        <span>View Docs & Deploy</span>
                       </button>
                     </div>
                   </div>
@@ -1237,22 +1074,6 @@ export function Dashboard() {
                     </p>
                   </div>
                   <div className="flex items-center gap-2 pt-2 border-t border-gray-100">
-                    <button
-                      type="button"
-                      onClick={() => handleApproveHte(req)}
-                      disabled={!!processingId}
-                      className="flex-1 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg transition-colors shadow-xs disabled:opacity-50 cursor-pointer"
-                    >
-                      {processingId === req.id ? 'Approving...' : 'Approve'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleRejectHte(req)}
-                      disabled={!!processingId}
-                      className="py-1.5 px-3 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold rounded-lg transition-colors border border-red-200 disabled:opacity-50 cursor-pointer"
-                    >
-                      Reject
-                    </button>
                   </div>
                 </div>
               ))}
@@ -2462,14 +2283,10 @@ export function Dashboard() {
                     </span>
                   </div>
                   <h3 className="text-base sm:text-lg font-extrabold text-slate-900 mt-1">
-                    {missingDocsCount > 0
-                      ? 'Step 1: Pass All Required OJT Documents Before Enrollment'
-                      : 'Documents Uploaded — Awaiting Instructor Check & HTE Deployment'}
+                    Awaiting instructor approval and HTE deployment
                   </h3>
                   <p className="text-xs text-slate-700 mt-0.5 leading-relaxed max-w-2xl">
-                    {missingDocsCount > 0
-                      ? `You cannot Time In or use Attendance yet because you are not deployed in a designated HTE. Please upload all ${totalRequired} required documents in OJT Documents (${missingDocsCount} remaining) so your Instructor can check them in Pending Approvals and deploy you.`
-                      : 'All required documents have been uploaded! Your OJT Instructor will inspect your documents in Pending Approvals and enroll & deploy you to your designated HTE to unlock Time In / Out.'}
+                    Your instructor can approve your placement with incomplete documents. Upload available files now or after deployment.
                   </p>
                 </div>
               </div>

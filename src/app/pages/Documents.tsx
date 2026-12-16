@@ -2318,21 +2318,17 @@ export function Documents() {
                       : 'bg-blue-200 text-blue-900 border border-blue-300'
                   }`}
                 >
-                  {missingCount > 0 ? 'Required Before HTE Deployment' : 'Submitted • Awaiting Instructor Review'}
+                  Pending placement
                 </span>
                 <span className="text-xs font-bold opacity-80">
                   {uploadedCount}/{totalRequired} Documents Uploaded
                 </span>
               </div>
               <h2 className="text-sm sm:text-base font-extrabold mt-1">
-                {missingCount > 0
-                  ? `Upload All ${totalRequired} Required OJT Documents to Qualify for HTE Enrollment`
-                  : 'All Required Documents Uploaded — Awaiting Instructor Check & HTE Deployment'}
+                Awaiting instructor approval and HTE deployment
               </h2>
               <p className="text-xs opacity-90 mt-0.5 leading-relaxed max-w-3xl">
-                {missingCount > 0
-                  ? `Time In / Attendance is currently locked because you are not yet deployed to a designated Host Training Establishment (HTE). Upload the remaining ${missingCount} document${missingCount === 1 ? '' : 's'} below so your OJT Instructor can inspect them in Pending Approvals and enroll & deploy you to your HTE.`
-                  : 'Your uploaded documents have been synced to your OJT Instructor. Once your Instructor checks and approves them in Pending Approvals and deploys you to your designated HTE, Time In / Attendance will unlock automatically.'}
+                You can upload files now or after deployment. Your instructor can see each submission. Missing documents do not delay placement.
               </p>
             </div>
           </div>
@@ -2533,7 +2529,7 @@ export function Documents() {
             }`}>
               {isAllPassed
                 ? 'You have fulfilled all OJT documentary compliance. Your coordinator has approved your credentials.'
-                : `All ${totalRequired} OJT documents are safely in file. Your OJT Instructor will verify and certify your submissions.`}
+                : `All ${totalRequired} OJT documents are on file. You can track their status here.`}
             </p>
           </div>
         </motion.div>

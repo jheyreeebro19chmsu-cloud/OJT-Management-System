@@ -235,46 +235,6 @@ export function AdminEvaluations() {
     return 'Needs Improvement';
   }, [overallRating]);
 
-  const openNewEval = (emp: Employee) => {
-    const existing = getEmployeeEvaluation(emp);
-    setSelectedEmp(emp);
-    if (existing) {
-      setViewMode('view');
-      return;
-    } else {
-      const recs = timeRecords.filter((r) => r.employeeId === emp.id);
-      const lateCount = recs.filter((r) => r.status === 'late').length;
-      const initialRatings = getDefaultRatings();
-      if (recs.length > 0 && lateCount === 0) {
-        initialRatings['wh_1'] = 5;
-        initialRatings['wh_2'] = 5;
-      } else if (lateCount > 2) {
-        initialRatings['wh_1'] = 3;
-      }
-      setEditEvalId(null);
-      setRatings(initialRatings);
-      setRatingComments({ workHabits: '', workSkills: '', socialSkills: '' });
-      setCommentsSuggestions('');
-      setQuestionnaire({
-        companyAddress: emp.department || '',
-        contactPerson: emp.supervisorName || 'OJT Supervisor',
-        trainingDateFrom: '',
-        trainingDateTo: '',
-        dateOfEvaluation: new Date().toISOString().split('T')[0],
-        dateOfLastEvaluation: '',
-        employabilityStatus: 'OJT Trainee',
-        employedCompanyName: '',
-        allowanceSalary: '',
-        telephoneNo: emp.phone || '',
-        department: emp.department || 'IT Department',
-        position: 'ON - THE - JOB TRAINEE',
-        otherDeptAssigned: 'None',
-      });
-      setFormStatus('draft');
-    }
-    setViewMode('form');
-  };
-
   const viewEval = (emp: Employee) => {
     const existing = getEmployeeEvaluation(emp);
     setSelectedEmp(emp);
@@ -312,137 +272,6 @@ export function AdminEvaluations() {
     setViewMode('view');
   };
 
-  const handleSave = (status: Evaluation['status']) => {
-    if (!selectedEmp) return;
-    if (status === 'final') {
-      const summary = getEmployeeRequirementSummary(selectedEmp.id);
-      if (summary.missing > 0 || summary.incomplete > 0) {
-        toast.error(`Upload all required documents before finalizing. ${summary.missing} missing, ${summary.incomplete} incomplete.`);
-        return;
-      }
-    }
-
-    const overallPercent = Math.round((overallRating / 5) * 100);
-    const attendanceScore = Math.round((categoryStats.workHabits / 5) * 100);
-    const performanceScore = Math.round((categoryStats.workSkills / 5) * 100);
-    const attitudeScore = Math.round((categoryStats.workHabits / 5) * 100);
-    const punctualityScore = ratings['wh_1'] ? Math.round((ratings['wh_1'] / 5) * 100) : attendanceScore;
-    const communicationScore = Math.round((categoryStats.socialSkills / 5) * 100);
-
-    const compiledStrengths =
-      ratingComments.workSkills ||
-      ratingComments.workHabits ||
-      'Demonstrates strong technical competence and dedication.';
-
-    const compiledImprovement =
-      ratingComments.socialSkills ||
-      'Continue broadening industry capabilities and professional communication.';
-
-    const data: Omit<Evaluation, 'id'> = {
-      employeeId: selectedEmp.id,
-      evaluatedBy: instructorName,
-      evaluatorName: instructorName,
-      evaluatorPosition: 'CHMSU OJT Instructor',
-      date: new Date().toISOString().split('T')[0],
-      ratings,
-      categoryScores: {
-        workHabits: categoryStats.workHabits,
-        workSkills: categoryStats.workSkills,
-        socialSkills: categoryStats.socialSkills,
-      },
-      ratingComments,
-      overallRating,
-      commentsSuggestions,
-      questionnaire,
-      totalScore: overallPercent,
-      attendanceScore,
-      performanceScore,
-      attitudeScore,
-      punctualityScore,
-      communicationScore,
-      overallScore: overallPercent,
-      grade,
-      strengths: compiledStrengths,
-      areasForImprovement: compiledImprovement,
-      recommendations:
-        commentsSuggestions ||
-        (overallRating >= 3.5 ? 'Endorsed for completion of OJT program.' : 'Requires performance improvement.'),
-      evaluatedAt: new Date().toISOString(),
-      status,
-      academicYear: selectedEmp.academicYear || settings?.activeAcademicYear || '2026-2027',
-    };
-
-    if (editEvalId) {
-      updateEvaluation(editEvalId, data);
-      toast.success(`Evaluation ${status === 'final' ? 'finalized' : 'saved as draft'}!`);
-    } else {
-      addEvaluation(data);
-      toast.success(`Evaluation ${status === 'final' ? 'finalized' : 'saved as draft'}!`);
-    }
-    setViewMode('list');
-  };
-
-  const handleDelete = (evalId: string) => {
-    if (confirm('Delete this evaluation?')) {
-      deleteEvaluation(evalId);
-      toast.success('Evaluation deleted.');
-    }
-  };
-
-  const handleMarkDoneViewed = (evalId: string) => {
-    const existing = evaluations.find((e) => e.id === evalId);
-    if (!existing) return;
-    const updated: Partial<Evaluation> = {
-      status: 'reviewed_by_instructor',
-      instructorViewedAt: new Date().toISOString(),
-      instructorViewedBy: instructorName,
-    };
-    updateEvaluation(evalId, updated);
-    toast.success('✓ Evaluation marked as Done Viewed! Automatically synchronized to HTE and Trainee.');
-  };
-
-  const handlePassToHte = (evalId?: string, emp?: Employee) => {
-    const targetEmp = emp || selectedEmp;
-    let targetEval = evalId ? evaluations.find((e) => e.id === evalId) : (targetEmp ? getEmployeeEvaluation(targetEmp) : undefined);
-
-    if (targetEval) {
-      updateEvaluation(targetEval.id, {
-        status: 'passed_to_hte',
-      });
-      toast.success('✓ Trainee questionnaire forwarded to HTE Supervisor for rating!');
-    } else if (targetEmp) {
-      const draftData: Omit<Evaluation, 'id'> = {
-        employeeId: targetEmp.id,
-        evaluatedBy: targetEmp.supervisorName || 'HTE Supervisor',
-        evaluatorName: targetEmp.supervisorName || 'HTE Supervisor',
-        evaluatorPosition: 'HTE Supervisor',
-        date: new Date().toISOString().split('T')[0],
-        attendanceScore: 85,
-        performanceScore: 85,
-        attitudeScore: 85,
-        punctualityScore: 85,
-        communicationScore: 85,
-        overallScore: 85,
-        grade: 'Very Good',
-        strengths: 'Endorsed by instructor for HTE performance evaluation.',
-        areasForImprovement: 'Continuous technical enhancement.',
-        recommendations: 'Forwarded to HTE supervisor for formal rating.',
-        evaluatedAt: new Date().toISOString(),
-        status: 'passed_to_hte',
-        questionnaire: {
-          companyAddress: targetEmp.department || '',
-          contactPerson: targetEmp.supervisorName || 'OJT Supervisor',
-          dateOfEvaluation: new Date().toISOString().split('T')[0],
-          employabilityStatus: 'OJT Trainee',
-          telephoneNo: targetEmp.phone || '',
-          department: targetEmp.department || 'IT Department',
-          position: 'ON - THE - JOB TRAINEE',
-        },
-      };
-      addEvaluation(draftData);
-      toast.success('✓ Evaluation record created & forwarded to HTE Supervisor for rating!');
-    }
-  };
 
   const empStatsMap = useMemo(() => {
     const byId = new Map<string, typeof timeRecords>();
@@ -511,38 +340,6 @@ export function AdminEvaluations() {
     return empStatsMap.get(empId) || { totalHours: 0, present: 0, late: 0, totalDays: 0 };
   };
 
-  // ── Evaluation Form Screen (Create / Edit) ───────────────────────────
-  if (viewMode === 'form' && selectedEmp) {
-    return (
-      <CHMSUEvaluationSheet
-        trainee={selectedEmp}
-        companyName={selectedEmp.companyName || 'Host Training Establishment'}
-        supervisorName={selectedEmp.supervisorName || 'OJT Supervisor'}
-        instructorName={instructorName}
-        evaluationDate={editEvalId ? evaluations.find((e) => e.id === editEvalId)?.evaluatedAt : undefined}
-        ratings={ratings}
-        ratingComments={ratingComments}
-        commentsSuggestions={commentsSuggestions}
-        overallRating={overallRating}
-        grade={grade}
-        questionnaire={questionnaire}
-        isReadOnly={false}
-        status={formStatus}
-        role="instructor"
-        onRatingChange={(id, score) => setRatings((prev) => ({ ...prev, [id]: score }))}
-        onRatingCommentChange={(catId, comment) =>
-          setRatingComments((prev) => ({ ...prev, [catId]: comment }))
-        }
-        onCommentsSuggestionsChange={setCommentsSuggestions}
-        onQuestionnaireChange={setQuestionnaire}
-        onSaveDraft={() => handleSave('draft')}
-        onSubmitFinal={() => handleSave('final')}
-        onPassToHte={() => handlePassToHte(editEvalId || undefined, selectedEmp || undefined)}
-        onClose={() => setViewMode('list')}
-      />
-    );
-  }
-
   // ── Evaluation Form Screen (View / Printable Sheet) ─────────────────
   if (viewMode === 'view' && selectedEmp) {
     const ev = selectedEmp ? getEmployeeEvaluation(selectedEmp) : undefined;
@@ -573,8 +370,6 @@ export function AdminEvaluations() {
         isReadOnly={true}
         status={ev?.status || 'draft'}
         role="instructor"
-        onPassToHte={() => handlePassToHte(ev?.id, selectedEmp || undefined)}
-        onMarkDoneViewed={ev?.id ? () => handleMarkDoneViewed(ev.id) : undefined}
         onClose={() => setViewMode('list')}
       />
     );
@@ -841,7 +636,7 @@ export function AdminEvaluations() {
                                 </span>
                               ) : ev.status === 'submitted_by_trainee' ? (
                                 <span className="text-amber-800 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
-                                  <FileText size={10} /> Questionnaire Received — Pass to HTE
+                                  <FileText size={10} /> Questionnaire Received
                                 </span>
                               ) : (
                                 <span className="text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
@@ -910,45 +705,11 @@ export function AdminEvaluations() {
                   <span>Print</span>
                 </button>
 
-                {!isQuestionnaireAnswered(ev?.questionnaire) ? (
-                  <>
+                {!isQuestionnaireAnswered(ev?.questionnaire) && (
                     <div className="flex-1 min-w-[200px] flex items-center justify-center gap-1.5 py-2.5 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl text-xs font-bold">
                       <Clock size={14} />
                       Awaiting Trainee Questionnaire
                     </div>
-                    <button
-                      onClick={() => handlePassToHte(ev?.id, emp)}
-                      className="px-3.5 py-2.5 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm shadow-sky-600/20 cursor-pointer"
-                      title="Forward to HTE Supervisor for rating"
-                    >
-                      <Building size={13} />
-                      Pass to HTE
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    {(ev?.status === 'submitted_by_trainee' || ev?.status === 'draft') && (
-                      <button
-                        onClick={() => handlePassToHte(ev.id, emp)}
-                        className="px-3.5 py-2.5 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm shadow-sky-600/20 cursor-pointer"
-                        title="Forward trainee's answered questionnaire to HTE Supervisor for rating"
-                      >
-                        <Building size={13} />
-                        Pass to HTE
-                      </button>
-                    )}
-
-                    {(ev?.status === 'submitted_to_instructor' || ev?.status === 'final') && (
-                      <button
-                        onClick={() => handleMarkDoneViewed(ev.id)}
-                        className="px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 shadow-sm shadow-emerald-600/20 cursor-pointer"
-                        title="Mark as Done Viewed & Approved to sync with HTE and Trainee"
-                      >
-                        <CheckCircle2 size={13} />
-                        Done Viewed &amp; Approved
-                      </button>
-                    )}
-                  </>
                 )}
               </div>
             </motion.div>

@@ -796,7 +796,7 @@ export async function createEmployee(employee: Omit<Employee, 'id' | 'createdAt'
     company_name: employee.companyName || (isInst ? 'Carlos Hilado Memorial State University' : isHte ? 'Concentrix' : 'N/A'),
     supervisor_name: resolvedSupervisor,
     school_name: employee.schoolName || 'Carlos Hilado Memorial State University',
-    campus: employee.campus || 'Talisay (Main Campus)',
+    campus: employee.campus ?? '',
     course: employee.course ?? 'Information Systems',
     start_date: employee.startDate || new Date().toISOString().split('T')[0],
     end_date: employee.endDate || new Date().toISOString().split('T')[0],

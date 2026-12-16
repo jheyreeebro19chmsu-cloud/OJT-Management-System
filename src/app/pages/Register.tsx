@@ -49,7 +49,7 @@ import { REQUIRED_TRAINEE_DOC_KEYS } from '../data/documentRequirements';
 
 
 import { PH_ADDRESS_DATA, getBarangaysForCity } from '../data/ph_address_data';
-import { campusOptions, departmentOptions, getCoursesForDepartment } from '../data/academicOptions';
+import { campusOptions, departmentOptions, traineeAcademicError } from '../data/academicOptions';
 import { getCampusLocation } from '../utils/campusLocations';
 import { Country, State, City } from 'country-state-city';
 
@@ -362,9 +362,6 @@ export function Register() {
     );
   }, [activeAyRequiredHours]);
 
-  const selectedProgramOptions = useMemo(() => {
-    return getCoursesForDepartment(form.department, form.campus);
-  }, [form.department, form.campus]);
 
   const [otpCode, setOtpCode] = useState('');
   const [generatedOtp, setGeneratedOtp] = useState('');
@@ -1227,8 +1224,9 @@ export function Register() {
   );
 
   const handleSubmit = async () => {
-    if (role === 'trainee' && (!form.course.trim() || !form.section.trim())) {
-      toast.error('Please enter your course and section');
+    const academicError = role === 'trainee' && traineeAcademicError(form);
+    if (academicError) {
+      toast.error(academicError);
       return;
     }
     if (isSubmitting) return; // debounce: block re-entry while a submit is in flight
@@ -1365,6 +1363,7 @@ export function Register() {
     try {
       result = await registerEmployee({
         ...form,
+        campus: role === 'trainee' ? '' : form.campus,
         course: role === 'trainee' ? form.course.trim() : '',
         section: role === 'trainee' ? form.section.trim() : undefined,
         academicYear: settings.activeAcademicYear,
@@ -1449,7 +1448,7 @@ export function Register() {
             phone: form.contactPhone,
             telephone: form.contactPhone,
             schoolName: form.schoolName,
-            campus: form.campus,
+            ...(role !== 'trainee' && { campus: form.campus }),
             course: role === 'trainee' ? form.course.trim() : '',
             section: role === 'trainee' ? form.section.trim() : undefined,
             startDate: form.startDate,
@@ -1782,10 +1781,8 @@ export function Register() {
         // Company fields are optional for initial trainee enrollment
       }
       if (step === 2) {
-        if (!form.campus) errors.push('Please select your Campus');
-        if (!form.department) errors.push('Please select your Department');
-        if (!form.course.trim()) errors.push('Please enter your course');
-        if (!form.section.trim()) errors.push('Please enter your section');
+        const academicError = traineeAcademicError(form);
+        if (academicError) errors.push(academicError);
         // Student ID is optional but must be unique if provided
         if (form.employeeId?.trim() && employeeIdTaken === true) {
           errors.push('This Student ID is already taken. Please use a different ID or leave it blank.');
@@ -1923,7 +1920,7 @@ export function Register() {
           <p className="text-sm text-gray-600 mb-4">
             {role === 'trainee' ? (
               <>
-                Welcome to the CHMSU OJT Management System, <span className="font-bold text-gray-800">{displayName}</span>. Your account is saved in <strong className="text-amber-700">Pending Approval</strong>. Attendance / Time In is locked until you upload all required OJT documents and your Instructor verifies them and deploys you to your designated HTE.
+                Welcome to the CHMSU OJT Management System, <strong>{displayName}</strong>. Your registration is pending instructor approval and HTE deployment.
               </>
             ) : (
               <>
@@ -1935,9 +1932,9 @@ export function Register() {
           {role === 'trainee' && (
             <div className="mb-5 text-left bg-amber-50/80 border border-amber-200 rounded-2xl p-3.5 text-xs text-amber-950 space-y-1.5">
               <p className="font-extrabold uppercase tracking-wider text-[10px] text-amber-800">Next Steps Before Attendance Unlocks:</p>
-              <p><strong>1.</strong> Open <strong>OJT Documents</strong> and upload all required OJT compliance documents.</p>
-              <p><strong>2.</strong> Your OJT Instructor checks &amp; approves your uploaded documents in <strong>Pending Approvals</strong>.</p>
-              <p><strong>3.</strong> Your Instructor enrolls &amp; deploys you to your designated <strong>HTE</strong> to unlock Time In / Out.</p>
+              <p><strong>1.</strong> You can upload available files in <strong>OJT Documents</strong> while you wait.</p>
+              <p><strong>2.</strong> Your instructor can view your submissions and approve your placement even if documents are missing.</p>
+              <p><strong>3.</strong> Attendance opens when your instructor approves your registration and assigns your HTE.</p>
             </div>
           )}
 
@@ -4058,63 +4055,8 @@ export function Register() {
                   <h2 className="font-bold text-gray-800">School Information</h2>
                 </div>
                 <div className="space-y-3">
-                  <div>
-                    <label className="text-xs font-semibold text-gray-600 block mb-1">School *</label>
-                    <select
-                      value={form.schoolName || 'Carlos Hilado Memorial State University'}
-                      onChange={(e) => update('schoolName', 'Carlos Hilado Memorial State University')}
-                      className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50 cursor-not-allowed bg-gray-100"
-                      disabled
-                    >
-                      <option value="Carlos Hilado Memorial State University">
-                        Carlos Hilado Memorial State University
-                      </option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-xs font-semibold text-gray-600 block mb-1">College *</label>
-                    <select
-                      value={form.department}
-                      onChange={(e) => {
-                        const newDept = e.target.value;
-                        update('department', newDept);
-                        if (!form.schoolName) {
-                          update('schoolName', 'Carlos Hilado Memorial State University');
-                        }
-                      }}
-                      className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50 cursor-pointer"
-                    >
-                      <option value="">Select College</option>
-                      {departmentOptions.map((department) => (
-                        <option key={department} value={department}>
-                          {department}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-xs font-semibold text-gray-600 block mb-1">Campus *</label>
-                    <select
-                      value={form.campus}
-                      onChange={(e) => {
-                        const newCampus = e.target.value;
-                        update('campus', newCampus);
-                        if (!form.schoolName) {
-                          update('schoolName', 'Carlos Hilado Memorial State University');
-                        }
-                      }}
-                      className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50 cursor-pointer"
-                    >
-                      <option value="">Select Campus</option>
-                      {campusOptions.map((campus) => (
-                        <option key={campus} value={campus}>
-                          {campus}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <AcademicFields required course={form.course} section={form.section}
-                    suggestions={selectedProgramOptions} onChange={update} />
+
+                  <AcademicFields value={form} onChange={(fields) => setForm((prev) => ({ ...prev, ...fields }))} />
 
                   {/* Student ID — optional but unique */}
                   <div>

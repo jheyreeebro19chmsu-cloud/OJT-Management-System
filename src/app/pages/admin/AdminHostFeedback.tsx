@@ -294,34 +294,6 @@ export function AdminHostFeedback() {
 
   const getTrainee = (id: string) => employeeLookupMap.get(id);
 
-  const handleMarkReviewed = (item: UnifiedFeedbackItem) => {
-    if (item.feedbackRef) {
-      updateHostFeedback(item.feedbackRef.id, { status: 'reviewed' });
-    }
-    if (item.evalRef) {
-      updateEvaluation(item.evalRef.id, {
-        status: 'reviewed_by_instructor',
-        instructorViewedAt: new Date().toISOString(),
-        instructorViewedBy: instructorName,
-      });
-    }
-    setSelectedItemForView((prev) => (prev ? { ...prev, status: 'reviewed' } : null));
-    toast.success('✓ Evaluation reviewed and acknowledged! Results confirmed.');
-  };
-
-  const handleArchive = (item: UnifiedFeedbackItem) => {
-    if (item.feedbackRef) {
-      updateHostFeedback(item.feedbackRef.id, { status: 'archived' });
-    }
-    toast.success('Evaluation archived.');
-  };
-
-  const handleRestore = (item: UnifiedFeedbackItem) => {
-    if (item.feedbackRef) {
-      updateHostFeedback(item.feedbackRef.id, { status: 'reviewed' });
-    }
-    toast.success('Evaluation restored.');
-  };
 
   // If viewing the official printable sheet for an evaluation
   if (selectedItemForView) {
@@ -332,7 +304,6 @@ export function AdminHostFeedback() {
         employees={employees}
         settings={settings}
         onClose={() => setSelectedItemForView(null)}
-        onMarkReviewed={handleMarkReviewed}
       />
     );
   }
@@ -716,35 +687,6 @@ export function AdminHostFeedback() {
                         View Official Form
                       </button>
 
-                      {item.status !== 'reviewed' && (
-                        <button
-                          type="button"
-                          onClick={() => handleMarkReviewed(item)}
-                          className="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 transition-colors flex items-center gap-1.5 shadow-sm shadow-emerald-600/10 cursor-pointer"
-                        >
-                          <CheckCircle2 size={14} />
-                          Mark as Reviewed
-                        </button>
-                      )}
-
-                      {item.status !== 'archived' ? (
-                        <button
-                          type="button"
-                          onClick={() => handleArchive(item)}
-                          className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-800 transition-colors flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Archive size={14} />
-                          Archive
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleRestore(item)}
-                          className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-800 transition-colors flex items-center gap-1.5 cursor-pointer"
-                        >
-                          Restore
-                        </button>
-                      )}
                     </div>
                   </div>
                 </motion.div>
@@ -846,14 +788,12 @@ function HostFeedbackOfficialSheet({
   employees,
   settings,
   onClose,
-  onMarkReviewed,
 }: {
   item: UnifiedFeedbackItem;
   instructorName: string;
   employees: Employee[];
   settings: any;
   onClose: () => void;
-  onMarkReviewed: (item: UnifiedFeedbackItem) => void;
 }) {
   const trainee: Employee = useMemo(() => {
     const found = employees.find(
@@ -961,7 +901,6 @@ function HostFeedbackOfficialSheet({
         role="instructor"
         initialPageTab="page1"
         onClose={onClose}
-        onMarkDoneViewed={() => onMarkReviewed(item)}
       />
     </div>
   );

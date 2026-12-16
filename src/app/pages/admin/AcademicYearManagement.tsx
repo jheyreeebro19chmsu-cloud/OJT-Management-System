@@ -31,15 +31,11 @@ export function AcademicYearManagement() {
     hostSupervisors,
     timeRecords,
     evaluations,
-    syncAllAccountsAcrossAcademicYears,
-    repairAndPersistDatabase,
   } = useApp();
   const [form, setForm] = useState(settings);
   const [newAcademicYear, setNewAcademicYear] = useState('');
   const [newAcademicYearHours, setNewAcademicYearHours] = useState<string>(String(TRAINEE_REQUIRED_HOURS));
   const [hoursDraftByYear, setHoursDraftByYear] = useState<Record<string, string>>({});
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [isRepairing, setIsRepairing] = useState(false);
 
   useEffect(() => {
     // Collect all academic years from settings, default list, and employees in the system
@@ -183,37 +179,6 @@ export function AcademicYearManagement() {
     toast.success('Academic environment & per-year OJT hours saved successfully.');
   };
 
-  const handleSyncAllAccounts = async () => {
-    try {
-      setIsSyncing(true);
-      const res = await syncAllAccountsAcrossAcademicYears(form.activeAcademicYear);
-      if (res.success) {
-        toast.success(res.message);
-      } else {
-        toast.error('Account sync encountered an issue.');
-      }
-    } catch (e: any) {
-      toast.error('Sync failed: ' + (e?.message || String(e)));
-    } finally {
-      setIsSyncing(false);
-    }
-  };
-
-  const handleRepairDatabase = async () => {
-    try {
-      setIsRepairing(true);
-      const res = await repairAndPersistDatabase();
-      if (res.success) {
-        toast.success(res.message);
-      } else {
-        toast.error('Database verification failed.');
-      }
-    } catch (e: any) {
-      toast.error('Database repair failed: ' + (e?.message || String(e)));
-    } finally {
-      setIsRepairing(false);
-    }
-  };
 
   const { geofenceZones } = useApp();
 
@@ -355,9 +320,9 @@ export function AcademicYearManagement() {
     <div className="max-w-4xl space-y-6 pb-12">
       {/* Header */}
       <div>
-        <h2 className="text-xl font-bold text-slate-800">Academic Year & Account Synchronization</h2>
+        <h2 className="text-xl font-bold text-slate-800">Academic Year Management</h2>
         <p className="text-sm text-slate-500 mt-1">
-          Manage isolated academic year environments, synchronize accounts (HTE, Instructors, Trainees), and ensure data integrity in the database.
+          Manage academic years and view account totals.
         </p>
       </div>
 
@@ -456,12 +421,12 @@ export function AcademicYearManagement() {
         <div className="flex items-center justify-between border-b border-slate-100 pb-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 bg-indigo-50 text-indigo-600 rounded-2xl flex items-center justify-center shrink-0">
-              <RefreshCw size={20} className={isSyncing ? 'animate-spin' : ''} />
+              <RefreshCw size={20}  />
             </div>
             <div>
-              <h3 className="font-bold text-slate-800 text-sm">Synchronize Accounts Across Academic Years</h3>
+              <h3 className="font-bold text-slate-800 text-sm">Account Overview</h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Ensure all HTE Representatives, Instructors, and Trainees are synced and active in every academic year.
+                View account counts for each role.
               </p>
             </div>
           </div>
@@ -503,27 +468,6 @@ export function AcademicYearManagement() {
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-3 pt-2">
-          <button
-            type="button"
-            onClick={handleSyncAllAccounts}
-            disabled={isSyncing}
-            className="flex-1 min-w-[220px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 transition-all shadow-md shadow-indigo-100 disabled:opacity-50 cursor-pointer"
-          >
-            <RefreshCw size={15} className={isSyncing ? 'animate-spin' : ''} />
-            {isSyncing ? 'Synchronizing Accounts...' : 'Sync All Accounts to Active AY'}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleRepairDatabase}
-            disabled={isRepairing}
-            className="flex-1 min-w-[220px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-slate-800 text-white text-xs font-bold hover:bg-slate-900 transition-all shadow-md shadow-slate-200 disabled:opacity-50 cursor-pointer"
-          >
-            <Database size={15} className={isRepairing ? 'animate-spin' : ''} />
-            {isRepairing ? 'Validating Database...' : 'Verify & Store Data in Database'}
-          </button>
-        </div>
       </motion.div>
 
       {/* Create New Academic Environment Card */}

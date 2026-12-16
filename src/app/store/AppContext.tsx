@@ -1,3 +1,4 @@
+import { deploymentPatch, isInstructorSession, traineeRestrictions } from '../utils/traineeAccess';
 import { sameRequirementTitle, type RequirementPhase } from '../data/requirementPhases';
 import { sortAnnouncements } from '../utils/announcementHelper';
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
@@ -36,7 +37,7 @@ import {
 import { GEOFENCE_RADIUS_METERS, MAX_DAILY_OJT_HOURS, getDTRSessionDate, calculateTotalHours, calculate4SlotHours } from '../utils/geo';
 import { consolidateTraineeAttendance } from '../utils/ojtAttendanceSummary';
 import { getCampusLocation } from '../utils/campusLocations';
-import { resolveHteLocation, isInvalidHteCompany, isTraineeRole, getTraineeGeofenceOverride } from '../utils/hteLocation';
+import { resolveHteLocation, isInvalidHteCompany, isTraineeEnrolledAndDeployed, isTraineeRole, getTraineeGeofenceOverride } from '../utils/hteLocation';
 import { TRAINEE_REQUIRED_HOURS, getAcademicYearRequiredHours, normalizeTraineeRequiredHours } from '../data/ojtConstants';
 import {
   REQUIRED_TRAINEE_DOC_KEYS,
@@ -383,6 +384,7 @@ interface AppContextType {
   deleteHostFeedback: (id: string) => void;
   getEmployeeHostFeedback: (employeeId: string) => HostFeedback[];
   getLatestHostFeedback: (employeeId: string) => HostFeedback | null;
+  approveAndDeployTrainee: (id: string, host: Parameters<typeof deploymentPatch>[0]) => Promise<boolean>;
   approveEmployee: (id: string) => void;
   rejectEmployee: (id: string) => void;
   setPasswordForEmail: (email: string, password: string) => void;
@@ -4076,6 +4078,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const registerEmployee = async (data: RegisterEmployeeInput): Promise<{ success: boolean; message?: string; employee?: Employee }> => {
+    if (isInstructorSession(currentUserRef.current?.role) && isTraineeRole(data)) return { success: false, message: 'Trainees must register their own accounts.' };
     const { password, ...employeeData } = data;
     const isCloud = isSupabaseConfigured() || useSupabase;
 
@@ -4102,7 +4105,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       companyName: employeeData.companyName || (isHTE ? 'HTE Partner' : 'N/A'),
       supervisorName: employeeData.supervisorName || 'N/A',
       schoolName: employeeData.schoolName || 'Carlos Hilado Memorial State University',
-      campus: employeeData.campus || 'Talisay (Main Campus)',
+      campus: employeeData.campus || (isInstructor || isHTE ? 'Talisay (Main Campus)' : ''),
       contactPhone: phoneVal,
       phone: phoneVal,
       telephone: phoneVal,
@@ -4499,7 +4502,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const updateEmployee = async (id: string, data: Partial<Employee>): Promise<boolean> => {
+  const updateEmployee = (id: string, data: Partial<Employee>) => persistEmployee(id, data);
+
+  const approveAndDeployTrainee = async (id: string, host: Parameters<typeof deploymentPatch>[0]) => {
+    const target = employees.find(e => e.id === id);
+    if (!isInstructorSession(currentUserRef.current?.role) || !target || !isTraineeRole(target) ||
+        isTraineeEnrolledAndDeployed(target) || isInvalidHteCompany(host.companyName)) return false;
+    return persistEmployee(id, deploymentPatch(host), true);
+  };
+
+  const persistEmployee = async (id: string, data: Partial<Employee>, deploying = false): Promise<boolean> => {
     if (currentUser?.role === 'employee' && 'section' in data) {
       data = { ...data };
       delete data.section;
@@ -4509,6 +4521,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const isStudent = targetEmp
       ? isTraineeRole(targetEmp)
       : (!data.position?.toLowerCase().includes('instructor') && !data.position?.toLowerCase().includes('hte') && !data.position?.toLowerCase().includes('admin'));
+    if (isInstructorSession(currentUserRef.current?.role) && (!targetEmp || (isStudent && !deploying))) return false;
 
     if (isStudent && (data.companyName || data.hteId || data.companyAddress)) {
       const candidateHte = {
@@ -4542,6 +4555,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       }
     }
+
+    // Save only the placement fields. A concurrent trainee upload must survive deployment.
+    if (deploying && useSupabase && !(await supabaseService.updateEmployee(id, data))) return false;
 
     let updatedEmployee: Employee | undefined;
     setEmployees((prev) => {
@@ -4652,7 +4668,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
 
     let dbSuccess = true;
-    if (useSupabase && !skipRemoteSync) {
+    if (useSupabase && !skipRemoteSync && !deploying) {
       try {
         dbSuccess = await supabaseService.updateEmployee(id, {
           ...data,
@@ -4786,6 +4802,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const batchUpdateEmployees = async (ids: string[], data: Partial<Employee>): Promise<boolean> => {
     if (!ids || ids.length === 0) return true;
     const idSet = new Set(ids);
+    if (isInstructorSession(currentUserRef.current?.role) && ids.some(id => {
+      const target = employees.find(e => e.id === id || e.employeeId === id);
+      return !target || isTraineeRole(target);
+    })) return false;
 
     // Auto-resolve HTE coordinates if HTE company or ID was specified
     if (data.companyName || data.hteId || data.companyAddress) {
@@ -5028,6 +5048,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const deleteEmployee = (id: string) => {
     const targetEmp = employees.find((e) => e.id === id || e.employeeId === id);
+    if (isInstructorSession(currentUserRef.current?.role) && (!targetEmp || isTraineeRole(targetEmp))) return;
     const targetHost = hostSupervisors.find((h) => h.id === id || h.employeeId === id);
     const targetEmail = targetEmp?.email || targetHost?.email;
 
@@ -5974,7 +5995,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     saveToStorage(STORAGE_KEYS.SETTINGS, updated);
 
     if (useSupabase) {
-      supabaseService.updateSettings(updated, options).catch((err) => {
+      supabaseService.updateSettings(updated, isInstructorSession(currentUserRef.current?.role) ? undefined : options).catch((err) => {
         console.error('[AppContext] Failed to update settings in Supabase:', err);
         setSettings(previous);
         saveToStorage(STORAGE_KEYS.SETTINGS, previous);
@@ -6339,6 +6360,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const deleteAnnouncement = (id: string) => {
+    if (isInstructorSession(currentUserRef.current?.role) && (announcementSubmissions.some(s => s.announcementId === id) || getAnnouncementComments(id).some(c => c.authorRole !== 'admin'))) return;
     markAnnouncementDeleted(id);
     try {
       localStorage.removeItem(`ojt_announcement_files_${id}`);
@@ -6618,6 +6640,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const deleteAnnouncementComment = async (announcementId: string, commentId: string): Promise<boolean> => {
+    if (isInstructorSession(currentUserRef.current?.role) && !getAnnouncementComments(announcementId).some(c => c.id === commentId && c.authorRole === 'admin')) return false;
     markCommentDeleted(commentId);
     // 1. Instant synchronous local state removal (< 5ms)
     setAnnouncementComments((prev) => {
@@ -6833,7 +6856,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       window.dispatchEvent(new CustomEvent('ojt_required_documents_updated'));
       window.dispatchEvent(new Event('storage'));
     } catch {}
-    setRequiredDocumentSubmissions((prev) => prev.filter((submission) => submission.documentId !== id));
+    if (!isInstructorSession(currentUserRef.current?.role)) {
+      setRequiredDocumentSubmissions(prev => prev.filter(submission => submission.documentId !== id));
+    }
   };
 
   const getEmployeeRequiredDocuments = (employeeId: string): RequiredDocument[] => {
@@ -7649,6 +7674,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       data: Partial<MonitoringReport>,
       mutationOptions?: supabaseService.MonitoringReportMutationOptions
     ) => {
+      if (isInstructorSession(currentUserRef.current?.role)) {
+        const report = monitoringReports.find(item => item.id === id);
+        if (report?.createdByRole !== 'instructor' || mutationOptions?.reviewSubmission || Object.keys(data).some(key => key !== 'instructorFiles')) return;
+      }
       const nowIso = new Date().toISOString();
       let snapshotToSave: MonitoringReport[] = [];
       setMonitoringReports((prev) => {
@@ -7671,10 +7700,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         saveToStorage(STORAGE_KEYS.MONITORING_REPORTS, canonical);
       }
     },
-    []
+    [monitoringReports]
   );
 
   const deleteMonitoringReport = useCallback(async (id: string) => {
+    if (isInstructorSession(currentUserRef.current?.role)) {
+      const report = monitoringReports.find(item => item.id === id);
+      if (report?.createdByRole !== 'instructor' || report.submissions?.length) return;
+    }
     let snapshotToSave: MonitoringReport[] = [];
     setMonitoringReports((prev) => {
       const next = prev.filter((r) => r.id !== id);
@@ -7695,7 +7728,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setMonitoringReports(canonical);
       saveToStorage(STORAGE_KEYS.MONITORING_REPORTS, canonical);
     }
-  }, []);
+  }, [monitoringReports]);
 
   const reviewMonitoringReport = useCallback(
     async (id: string, instructorRemarks: string, status: 'reviewed' | 'acknowledged' = 'reviewed') => {
@@ -7849,6 +7882,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         batchUpdateEmployees,
         updateHostSupervisor,
         deleteEmployee,
+        approveAndDeployTrainee,
         approveEmployee,
         rejectEmployee,
         addTimeRecord,
@@ -7913,6 +7947,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         reviewTraineeSelfMonitoringReport,
         deleteTraineeSelfMonitoringReport,
         getTraineeSelfReports,
+        ...traineeRestrictions(currentUser?.role),
       }}
     >
       {children}

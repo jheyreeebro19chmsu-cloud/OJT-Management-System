@@ -155,3 +155,21 @@ export function getCoursesForDepartment(department: string, campus?: string): re
   }
   return courseOptions;
 }
+
+export function coursesForCollege(college: string): string[] {
+  if (!departmentOptions.some((name) => name === college)) return [];
+  const programs = Object.values(campusCourseOptions).flatMap((catalog) => catalog[college] ?? []);
+  return Array.from(new Set(programs)).sort((a, b) => a.localeCompare(b));
+}
+
+export function traineeAcademicError({ department, course, section }: {
+  department: string;
+  course: string;
+  section: string;
+}): string | undefined {
+  const courses = coursesForCollege(department);
+  if (!courses.length) return 'Please select your college.';
+  if (!courses.includes(course)) return 'Please select a course offered by your college.';
+  if (!section.trim()) return 'Please enter your section.';
+  if (section.trim().length > 50) return 'Please limit your section to 50 characters.';
+}

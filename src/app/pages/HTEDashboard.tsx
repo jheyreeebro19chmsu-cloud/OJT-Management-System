@@ -717,7 +717,7 @@ export function HTEDashboard() {
                       </div>
                       <p className="text-sm font-bold text-slate-800">No Trainees Deployed Yet</p>
                       <p className="text-xs text-slate-500 leading-relaxed">
-                        Your university OJT Instructor will assign and deploy student interns to {companyName}. Once deployed, their profiles, rendered hours, and evaluation records will appear here.
+                        Once trainees are assigned to {companyName}, their profiles, rendered hours, and evaluation records will appear here.
                       </p>
                     </div>
                   </td>

@@ -276,7 +276,7 @@ export function EmployeeLayout() {
                   {(item as any).isTimeNav && !isAttendanceUnlocked && (
                     <span
                       className="ml-auto inline-flex items-center gap-1 text-[9.5px] font-extrabold px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/30"
-                      title="Attendance locked until documents are verified and Instructor deploys you to a designated HTE"
+                      title="Attendance opens after instructor approval and HTE deployment"
                     >
                       <Lock size={9} /> Locked
                     </span>

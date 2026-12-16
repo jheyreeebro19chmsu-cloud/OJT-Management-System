@@ -1115,19 +1115,21 @@ export function AdminAnnouncements() {
                                   <span className="text-[9px] text-gray-400">
                                     {new Date(c.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                                   </span>
-                                  <button
-                                    type="button"
-                                    title="Delete comment across all accounts"
-                                    onClick={() => {
-                                      if (window.confirm('Delete this comment across all accounts?')) {
-                                        void deleteAnnouncementComment(ann.id, c.id);
-                                        toast.success('Comment deleted!');
-                                      }
-                                    }}
-                                    className="text-gray-300 hover:text-red-500 transition-colors p-0.5 rounded cursor-pointer"
-                                  >
-                                    <Trash2 size={11} />
-                                  </button>
+                                  {c.authorRole === 'admin' && (<>
+                                      <button
+                                        type="button"
+                                        title="Delete comment across all accounts"
+                                        onClick={() => {
+                                          if (window.confirm('Delete this comment across all accounts?')) {
+                                            void deleteAnnouncementComment(ann.id, c.id);
+                                            toast.success('Comment deleted!');
+                                          }
+                                        }}
+                                        className="text-gray-300 hover:text-red-500 transition-colors p-0.5 rounded cursor-pointer"
+                                      >
+                                        <Trash2 size={11} />
+                                      </button>
+                                  </>)}
                                 </div>
                               </div>
                               <p className="text-gray-600 text-[11px]">{c.content}</p>
@@ -1188,12 +1190,14 @@ export function AdminAnnouncements() {
                       >
                         <Edit2 size={14} />
                       </button>
-                      <button
-                        onClick={() => handleDelete(ann.id)}
-                        className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all"
-                      >
-                        <Trash2 size={14} />
-                      </button>
+                      {!announcementSubmissions.some(s => s.announcementId === ann.id) && !getAnnouncementComments(ann.id).some(c => c.authorRole !== 'admin') && (<>
+                          <button
+                            onClick={() => handleDelete(ann.id)}
+                            className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                      </>)}
                     </div>
                   </div>
                 </div>

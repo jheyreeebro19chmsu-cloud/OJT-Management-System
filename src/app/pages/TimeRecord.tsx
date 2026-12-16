@@ -440,11 +440,7 @@ export function TimeRecord() {
 
   const proceedToFaceScan = () => {
     if (isStudent && !isEnrolledAndDeployed) {
-      toast.error(
-        missingDocsCount > 0
-          ? `Attendance locked: Upload all ${totalRequiredDocs} required OJT documents first, then wait for your Instructor to verify them and deploy you to your designated HTE.`
-          : 'Attendance locked: Waiting for your OJT Instructor to verify your uploaded documents in Pending Approvals and deploy you to a designated HTE.'
-      );
+      toast.error('Waiting for instructor approval and HTE deployment.');
       return;
     }
     if (!geofencePassed) return;
@@ -864,7 +860,7 @@ export function TimeRecord() {
                   type="button"
                   onClick={() => {
                     if (isStudent && !isEnrolledAndDeployed) {
-                      toast.error('Attendance Locked: Upload all required OJT documents and wait for your Instructor to verify them and deploy you to a designated HTE.');
+                      toast.error('Attendance opens after instructor approval and HTE deployment.');
                       return;
                     }
                     if (slot.id !== 'am_arrival' && !hasAmInRecorded) {
@@ -1001,95 +997,15 @@ export function TimeRecord() {
                   Cannot Time In or Use Attendance Yet
                 </h3>
                 <p className="text-xs sm:text-sm text-gray-600 mt-1 leading-relaxed">
-                  Newly registered trainees cannot Time In / Time Out until all required OJT documents are uploaded, verified by your OJT Instructor in <strong>Pending Approvals</strong>, and you are officially enrolled &amp; deployed to a designated <strong>Host Training Establishment (HTE)</strong>.
+                  Your instructor must approve your registration and assign a Host Training Establishment (HTE) before you can record attendance.
                 </p>
               </div>
             </div>
 
-            {/* 3-Step Pre-Deployment Onboarding Progress */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <div
-                className={`p-4 rounded-2xl border ${
-                  missingDocsCount === 0
-                    ? 'bg-emerald-50/70 border-emerald-200'
-                    : 'bg-amber-50/70 border-amber-300 ring-1 ring-amber-300/50'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">Step 1</span>
-                  <span
-                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                      missingDocsCount === 0
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'bg-amber-200 text-amber-900'
-                    }`}
-                  >
-                    {uploadedDocsCount}/{totalRequiredDocs} Uploaded
-                  </span>
-                </div>
-                <p className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
-                  <Upload size={14} className={missingDocsCount === 0 ? 'text-emerald-600' : 'text-amber-600'} />
-                  Pass Required OJT Documents
-                </p>
-                <p className="text-[11px] text-slate-600 mt-1">
-                  {missingDocsCount === 0
-                    ? 'All mandatory OJT documents have been uploaded.'
-                    : `Upload the remaining ${missingDocsCount} required document${missingDocsCount === 1 ? '' : 's'} in OJT Documents.`}
-                </p>
-              </div>
-
-              <div
-                className={`p-4 rounded-2xl border ${
-                  areAllDocsVerified
-                    ? 'bg-emerald-50/70 border-emerald-200'
-                    : 'bg-slate-50 border-slate-200'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">Step 2</span>
-                  <span
-                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                      areAllDocsVerified
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'bg-blue-100 text-blue-800'
-                    }`}
-                  >
-                    {areAllDocsVerified ? 'Verified ✓' : `${passedDocsCount}/${totalRequiredDocs} Checked`}
-                  </span>
-                </div>
-                <p className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
-                  <FileCheck size={14} className={areAllDocsVerified ? 'text-emerald-600' : 'text-blue-600'} />
-                  Instructor Pending Approval Check
-                </p>
-                <p className="text-[11px] text-slate-600 mt-1">
-                  {areAllDocsVerified
-                    ? 'Your OJT Instructor has verified your uploaded documents.'
-                    : 'Your OJT Instructor inspects your uploaded files in Pending Approvals before enrollment.'}
-                </p>
-              </div>
-
-              <div className="p-4 rounded-2xl border bg-slate-50 border-slate-200">
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">Step 3</span>
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
-                    {hasValidHte ? 'Pending Enrollment' : 'Unassigned'}
-                  </span>
-                </div>
-                <p className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
-                  <Building2 size={14} className="text-indigo-600" />
-                  Enroll &amp; Deploy to Designated HTE
-                </p>
-                <p className="text-[11px] text-slate-600 mt-1">
-                  Once deployed by your Instructor to your designated HTE, GPS &amp; facial attendance unlocks.
-                </p>
-              </div>
-            </div>
 
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
               <span className="text-xs text-slate-500">
-                {missingDocsCount > 0
-                  ? `Action Needed: Please upload ${missingDocsCount} remaining document${missingDocsCount === 1 ? '' : 's'} now.`
-                  : 'All documents uploaded! Waiting for Instructor verification & HTE deployment.'}
+                You can upload documents at any time. Missing documents do not block deployment.
               </span>
               <button
                 type="button"

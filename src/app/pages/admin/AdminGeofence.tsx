@@ -766,7 +766,8 @@ export function AdminGeofence() {
       isTraineeZone(matchedZone) ||
       (matchedZone?.name && (matchedZone.name.toLowerCase().includes('trainee') || matchedZone.name.toLowerCase().includes('student') || matchedZone.name.toLowerCase().includes('intern')))
     );
-    const isInst = !isTrainee && isInstructorZone(matchedZone || { id: zoneId });
+    if (isTrainee) return;
+    const isInst = isInstructorZone(matchedZone || { id: zoneId });
     const isHte = !isTrainee && !isInst && (matchedZone?.userType === 'hte' || isHTEZone(matchedZone || { id: zoneId }));
 
     const account = getAccountForZone(matchedZone || { id: zoneId }) || employees.find((e) => e.id === rawId || e.employeeId === rawId);
@@ -780,22 +781,17 @@ export function AdminGeofence() {
         (matchedZone?.name && h.name && matchedZone.name.toLowerCase().includes(h.name.toLowerCase()))
     )) : null;
 
-    const traineeAcc = isTrainee || (account && isTraineeAccount(account))
-      ? (account || employees.find((e) => e.id === rawId || e.employeeId === rawId))
-      : null;
-    const existingOverride = traineeAcc ? getTraineeGeofenceOverride(traineeAcc) : null;
+    if (account && isTraineeAccount(account)) return;
 
-    const targetRadius = Math.max(20, Number(updatedData.radius ?? matchedZone?.radius ?? existingOverride?.radius ?? traineeAcc?.registrationRadius ?? GEOFENCE_RADIUS_METERS));
-    const targetLat = Number(updatedData.lat ?? matchedZone?.lat ?? existingOverride?.lat ?? traineeAcc?.registrationLocation?.lat ?? 10.741);
-    const targetLng = Number(updatedData.lng ?? matchedZone?.lng ?? existingOverride?.lng ?? traineeAcc?.registrationLocation?.lng ?? 122.9702);
-    const targetAddress = updatedData.address || matchedZone?.address || existingOverride?.address || traineeAcc?.registrationAddress || 'Official Workplace GPS';
+    const targetRadius = Math.max(20, Number(updatedData.radius ?? matchedZone?.radius ?? GEOFENCE_RADIUS_METERS));
+    const targetLat = Number(updatedData.lat ?? matchedZone?.lat ?? 10.741);
+    const targetLng = Number(updatedData.lng ?? matchedZone?.lng ?? 122.9702);
+    const targetAddress = updatedData.address || matchedZone?.address || 'Official Workplace GPS';
     const targetName = updatedData.name || matchedZone?.name || (
       isHte && hostAccount
         ? `${hostAccount.name} - ${hostAccount.companyName || 'HTE Workplace'}`
         : isInst && account
         ? `${account.name} - Official Station`
-        : traineeAcc
-        ? `${traineeAcc.name} - Trainee Geofence`
         : 'Geofence Zone'
     );
 
@@ -803,83 +799,6 @@ export function AdminGeofence() {
     if (viewModalZone && (viewModalZone.id === zoneId || viewModalZone.id === rawId)) {
       setViewModalZone((prev) => (prev ? { ...prev, radius: targetRadius, lat: targetLat, lng: targetLng, address: targetAddress, name: targetName } : null));
     }
-
-    // 1. If this is a Trainee zone: Update ONLY this trainee's record and personal zone
-    if (traineeAcc) {
-        const traineeHteKey = getTraineeHteKey(traineeAcc);
-        const override: TraineeGeofenceOverride = {
-          lat: targetLat,
-          lng: targetLng,
-          radius: targetRadius,
-          address: targetAddress,
-          hteKey: traineeHteKey,
-          updatedAt: new Date().toISOString(),
-          updatedBy: currentUser?.name || currentUser?.id || 'Instructor',
-        };
-
-        updateEmployee(traineeAcc.id, {
-          registrationLocation: {
-            lat: targetLat,
-            lng: targetLng,
-            radius: targetRadius,
-            geofenceOverride: override,
-          } as any,
-          geofenceOverride: override,
-          registrationRadius: targetRadius,
-          registrationAddress: targetAddress,
-        });
-
-        const matchingDbZones = geofenceZones.filter(
-          (z) =>
-            z.id === zoneId ||
-            z.id === rawId ||
-            z.id === traineeAcc.id ||
-            z.id === `station-${traineeAcc.id}` ||
-            (z as any).employeeId === traineeAcc.id ||
-            (z as any).employee_id === traineeAcc.id ||
-            (z.name && traineeAcc.name && z.name.toLowerCase().startsWith(traineeAcc.name.toLowerCase()))
-        );
-
-        if (matchingDbZones.length > 0) {
-          const primaryDbZone = matchingDbZones[0];
-          updateGeofenceZone(primaryDbZone.id, {
-            ...updatedData,
-            lat: targetLat,
-            lng: targetLng,
-            radius: targetRadius,
-            address: targetAddress,
-            name: targetName,
-            employeeId: traineeAcc.id,
-          } as any);
-
-          if (matchingDbZones.length > 1) {
-            matchingDbZones.slice(1).forEach((dup) => {
-              deleteGeofenceZone(dup.id);
-            });
-          }
-        } else {
-          addGeofenceZone({
-            id: `station-${traineeAcc.id}`,
-            name: targetName,
-            address: targetAddress,
-            lat: targetLat,
-            lng: targetLng,
-            radius: targetRadius,
-            active: updatedData.active ?? matchedZone?.active ?? true,
-            academicYear: selectedAcademicYear !== 'all' ? selectedAcademicYear : settings.activeAcademicYear,
-            employeeId: traineeAcc.id,
-          } as any);
-        }
-
-        try {
-          window.dispatchEvent(
-            new CustomEvent('ojt_geofence_updated', {
-              detail: { zoneId, employeeId: traineeAcc.id, lat: targetLat, lng: targetLng, radius: targetRadius },
-            })
-          );
-        } catch {}
-        return;
-      }
 
     // 2. If this is an HTE Supervisor / Establishment Zone:
     if (isHte) {
@@ -927,45 +846,6 @@ export function AdminGeofence() {
         (matchedZone?.name ? matchedZone.name.replace(/ - Workplace.*$/i, '').replace(/ - Helix.*$/i, '').replace(/ - Talisay.*$/i, '').trim() : '')
       ).toLowerCase();
 
-      const assignedTrainees = employees.filter((e) => {
-        if (!isTraineeAccount(e)) return false;
-        if (hostAccount && e.hteId === hostAccount.id) return true;
-        if (rawId && e.hteId === rawId) return true;
-        const eComp = (e.companyName || '').toLowerCase();
-        if (targetCompany && (eComp === targetCompany || eComp.includes(targetCompany) || targetCompany.includes(eComp))) return true;
-        if (targetCompany.includes('concentrix') && eComp.includes('concentrix')) return true;
-        if ((targetCompany.includes('chmsu') || targetCompany.includes('printing')) && (eComp.includes('chmsu') || eComp.includes('printing'))) return true;
-        return false;
-      });
-
-      assignedTrainees.forEach((t) => {
-        updateEmployee(t.id, {
-          registrationLocation: {
-            lat: targetLat,
-            lng: targetLng,
-            radius: targetRadius,
-          },
-          registrationRadius: targetRadius,
-          registrationAddress: targetAddress,
-        });
-
-        const traineeZone = geofenceZones.find(
-          (z) =>
-            z.id === t.id ||
-            (z as any).employeeId === t.id ||
-            (z as any).employee_id === t.id ||
-            (z.name && t.name && z.name.toLowerCase().startsWith(t.name.toLowerCase()))
-        );
-        if (traineeZone) {
-          updateGeofenceZone(traineeZone.id, {
-            lat: targetLat,
-            lng: targetLng,
-            radius: targetRadius,
-            address: targetAddress,
-          });
-        }
-      });
-
       const matchingDbZones = geofenceZones.filter(
         (z) =>
           (z.id === zoneId ||
@@ -973,7 +853,7 @@ export function AdminGeofence() {
             (hostAccount && ((z as any).employeeId === hostAccount.id || (z as any).employee_id === hostAccount.id)) ||
             (hostAccount?.companyName && z.name && z.name.toLowerCase().includes(hostAccount.companyName.toLowerCase())) ||
             (targetCompany && z.name && z.name.toLowerCase().includes(targetCompany))) &&
-          !z.name?.toLowerCase().includes('trainee') &&
+          !isTraineeZone(z) && !z.name?.toLowerCase().includes('trainee') &&
           !z.name?.toLowerCase().includes('student') &&
           (z as any).userType !== 'trainee'
       );
@@ -1875,72 +1755,76 @@ export function AdminGeofence() {
                               <span className="text-[11px] font-extrabold text-blue-900 flex items-center gap-1">
                                 ⭕ <span className="font-mono text-blue-700">{zone.radius}m</span>
                               </span>
-                              <div className="flex items-center gap-0.5 ml-1 border-l border-blue-200 pl-1.5">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    const currentR = zone.radius || 40;
-                                    const newR = Math.max(20, currentR - 10);
-                                    saveZoneCoordinates(zone.id, { radius: newR });
-                                    toast.success(`Updated radius to ${newR}m for "${zone.name}"`);
-                                  }}
-                                  className="w-5 h-5 rounded bg-white hover:bg-blue-100 border border-blue-300 text-blue-800 flex items-center justify-center font-bold text-xs cursor-pointer shadow-2xs"
-                                  title="Decrease radius by 10m"
-                                >
-                                  -
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    const currentR = zone.radius || 40;
-                                    const newR = Math.min(1000, currentR + 10);
-                                    saveZoneCoordinates(zone.id, { radius: newR });
-                                    toast.success(`Updated radius to ${newR}m for "${zone.name}"`);
-                                  }}
-                                  className="w-5 h-5 rounded bg-white hover:bg-blue-100 border border-blue-300 text-blue-800 flex items-center justify-center font-bold text-xs cursor-pointer shadow-2xs"
-                                  title="Increase radius by 10m"
-                                >
-                                  +
-                                </button>
-                                {[30, 50, 100].map((preset) => (
-                                  <button
-                                    key={preset}
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      saveZoneCoordinates(zone.id, { radius: preset });
-                                      toast.success(`Updated radius to ${preset}m for "${zone.name}"`);
-                                    }}
-                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer transition-colors ${
-                                      zone.radius === preset
-                                        ? 'bg-blue-700 text-white shadow-2xs'
-                                        : 'bg-white hover:bg-blue-100 border border-blue-200 text-blue-700'
-                                    }`}
-                                    title={`Set radius to ${preset}m`}
-                                  >
-                                    {preset}m
-                                  </button>
-                                ))}
-                              </div>
+                              {!isTrainee && (<>
+                                  <div className="flex items-center gap-0.5 ml-1 border-l border-blue-200 pl-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        const currentR = zone.radius || 40;
+                                        const newR = Math.max(20, currentR - 10);
+                                        saveZoneCoordinates(zone.id, { radius: newR });
+                                        toast.success(`Updated radius to ${newR}m for "${zone.name}"`);
+                                      }}
+                                      className="w-5 h-5 rounded bg-white hover:bg-blue-100 border border-blue-300 text-blue-800 flex items-center justify-center font-bold text-xs cursor-pointer shadow-2xs"
+                                      title="Decrease radius by 10m"
+                                    >
+                                      -
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        const currentR = zone.radius || 40;
+                                        const newR = Math.min(1000, currentR + 10);
+                                        saveZoneCoordinates(zone.id, { radius: newR });
+                                        toast.success(`Updated radius to ${newR}m for "${zone.name}"`);
+                                      }}
+                                      className="w-5 h-5 rounded bg-white hover:bg-blue-100 border border-blue-300 text-blue-800 flex items-center justify-center font-bold text-xs cursor-pointer shadow-2xs"
+                                      title="Increase radius by 10m"
+                                    >
+                                      +
+                                    </button>
+                                    {[30, 50, 100].map((preset) => (
+                                      <button
+                                        key={preset}
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          saveZoneCoordinates(zone.id, { radius: preset });
+                                          toast.success(`Updated radius to ${preset}m for "${zone.name}"`);
+                                        }}
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer transition-colors ${
+                                          zone.radius === preset
+                                            ? 'bg-blue-700 text-white shadow-2xs'
+                                            : 'bg-white hover:bg-blue-100 border border-blue-200 text-blue-700'
+                                        }`}
+                                        title={`Set radius to ${preset}m`}
+                                      >
+                                        {preset}m
+                                      </button>
+                                    ))}
+                                  </div>
+                              </>)}
                             </div>
 
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleStartDrag(zone);
-                              }}
-                              className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md transition-all cursor-pointer ${
-                                dragZoneId === zone.id
-                                  ? 'bg-purple-600 text-white shadow-sm'
-                                  : 'text-purple-700 hover:text-purple-900 bg-purple-50 hover:bg-purple-100 border border-purple-200'
-                              }`}
-                              title="Move marker interactively on map"
-                            >
-                              <Move size={11} /> {dragZoneId === zone.id ? 'Dragging...' : 'Move Pin'}
-                            </button>
+                            {!isTrainee && (<>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleStartDrag(zone);
+                                  }}
+                                  className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md transition-all cursor-pointer ${
+                                    dragZoneId === zone.id
+                                      ? 'bg-purple-600 text-white shadow-sm'
+                                      : 'text-purple-700 hover:text-purple-900 bg-purple-50 hover:bg-purple-100 border border-purple-200'
+                                  }`}
+                                  title="Move marker interactively on map"
+                                >
+                                  <Move size={11} /> {dragZoneId === zone.id ? 'Dragging...' : 'Move Pin'}
+                                </button>
+                            </>)}
 
                             <button
                               type="button"
@@ -2023,97 +1907,99 @@ export function AdminGeofence() {
                               </div>
                             </button>
 
-                            {/* 2. EDIT ZONE */}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                handleEdit(zone);
-                                setOpenMenuId(null);
-                              }}
-                              className="w-full flex items-center gap-2.5 px-4 py-2 text-sm text-gray-700 hover:bg-amber-50 hover:text-amber-700 transition-colors cursor-pointer"
-                            >
-                              <Edit2 size={15} className="text-amber-600 shrink-0" />
-                              <div className="text-left">
-                                <p className="font-semibold text-xs leading-tight">Edit Zone</p>
-                                <p className="text-[10px] text-gray-400">Modify radius, name, address</p>
-                              </div>
-                            </button>
+                            {!isTrainee && (<>
+                                {/* 2. EDIT ZONE */}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    handleEdit(zone);
+                                    setOpenMenuId(null);
+                                  }}
+                                  className="w-full flex items-center gap-2.5 px-4 py-2 text-sm text-gray-700 hover:bg-amber-50 hover:text-amber-700 transition-colors cursor-pointer"
+                                >
+                                  <Edit2 size={15} className="text-amber-600 shrink-0" />
+                                  <div className="text-left">
+                                    <p className="font-semibold text-xs leading-tight">Edit Zone</p>
+                                    <p className="text-[10px] text-gray-400">Modify radius, name, address</p>
+                                  </div>
+                                </button>
 
-                            {/* 3. DRAG PIN ON MAP */}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                handleStartDrag(zone);
-                                setOpenMenuId(null);
-                              }}
-                              className={`w-full flex items-center gap-2.5 px-4 py-2 text-sm transition-colors cursor-pointer ${
-                                dragZoneId === zone.id
-                                  ? 'bg-purple-100 text-purple-800 font-bold'
-                                  : 'text-gray-700 hover:bg-purple-50 hover:text-purple-700'
-                              }`}
-                            >
-                              <Move size={15} className="text-purple-600 shrink-0" />
-                              <div className="text-left">
-                                <p className="font-semibold text-xs leading-tight">
-                                  {dragZoneId === zone.id ? 'Dragging Active (Reposition)' : 'Drag Pin on Map'}
-                                </p>
-                                <p className="text-[10px] text-gray-400">Move marker interactively</p>
-                              </div>
-                            </button>
+                                {/* 3. DRAG PIN ON MAP */}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    handleStartDrag(zone);
+                                    setOpenMenuId(null);
+                                  }}
+                                  className={`w-full flex items-center gap-2.5 px-4 py-2 text-sm transition-colors cursor-pointer ${
+                                    dragZoneId === zone.id
+                                      ? 'bg-purple-100 text-purple-800 font-bold'
+                                      : 'text-gray-700 hover:bg-purple-50 hover:text-purple-700'
+                                  }`}
+                                >
+                                  <Move size={15} className="text-purple-600 shrink-0" />
+                                  <div className="text-left">
+                                    <p className="font-semibold text-xs leading-tight">
+                                      {dragZoneId === zone.id ? 'Dragging Active (Reposition)' : 'Drag Pin on Map'}
+                                    </p>
+                                    <p className="text-[10px] text-gray-400">Move marker interactively</p>
+                                  </div>
+                                </button>
 
-                            {/* 4. SAVE ZONE / POSITION */}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                handleDirectSave(zone);
-                                setOpenMenuId(null);
-                              }}
-                              className={`w-full flex items-center gap-2.5 px-4 py-2 text-sm transition-colors cursor-pointer ${
-                                dragZoneId === zone.id || editId === zone.id
-                                  ? 'bg-emerald-50 text-emerald-800 font-bold hover:bg-emerald-100'
-                                  : 'text-gray-700 hover:bg-emerald-50 hover:text-emerald-700'
-                              }`}
-                            >
-                              <Save size={15} className="text-emerald-600 shrink-0" />
-                              <div className="text-left">
-                                <p className="font-semibold text-xs leading-tight">
-                                  {dragZoneId === zone.id
-                                    ? 'Save Dragged Position'
-                                    : editId === zone.id
-                                    ? 'Save Form Changes'
-                                    : 'Save & Sync Zone'}
-                                </p>
-                                <p className="text-[10px] text-gray-400">Commit to cloud database</p>
-                              </div>
-                            </button>
+                                {/* 4. SAVE ZONE / POSITION */}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    handleDirectSave(zone);
+                                    setOpenMenuId(null);
+                                  }}
+                                  className={`w-full flex items-center gap-2.5 px-4 py-2 text-sm transition-colors cursor-pointer ${
+                                    dragZoneId === zone.id || editId === zone.id
+                                      ? 'bg-emerald-50 text-emerald-800 font-bold hover:bg-emerald-100'
+                                      : 'text-gray-700 hover:bg-emerald-50 hover:text-emerald-700'
+                                  }`}
+                                >
+                                  <Save size={15} className="text-emerald-600 shrink-0" />
+                                  <div className="text-left">
+                                    <p className="font-semibold text-xs leading-tight">
+                                      {dragZoneId === zone.id
+                                        ? 'Save Dragged Position'
+                                        : editId === zone.id
+                                        ? 'Save Form Changes'
+                                        : 'Save & Sync Zone'}
+                                    </p>
+                                    <p className="text-[10px] text-gray-400">Commit to cloud database</p>
+                                  </div>
+                                </button>
 
-                            <div className="my-1 border-t border-gray-100" />
+                                <div className="my-1 border-t border-gray-100" />
 
-                            {/* TOGGLE ACTIVE */}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                handleToggle(zone);
-                                setOpenMenuId(null);
-                              }}
-                              className="w-full flex items-center gap-2.5 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 transition-colors cursor-pointer"
-                            >
-                              {zone.active ? <ToggleRight size={15} className="text-blue-500" /> : <ToggleLeft size={15} />}
-                              <span>{zone.active ? 'Deactivate Zone' : 'Activate Zone'}</span>
-                            </button>
+                                {/* TOGGLE ACTIVE */}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    handleToggle(zone);
+                                    setOpenMenuId(null);
+                                  }}
+                                  className="w-full flex items-center gap-2.5 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 transition-colors cursor-pointer"
+                                >
+                                  {zone.active ? <ToggleRight size={15} className="text-blue-500" /> : <ToggleLeft size={15} />}
+                                  <span>{zone.active ? 'Deactivate Zone' : 'Activate Zone'}</span>
+                                </button>
 
-                            {/* DELETE ZONE */}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                handleDelete(zone.id);
-                                setOpenMenuId(null);
-                              }}
-                              className="w-full flex items-center gap-2.5 px-4 py-2 text-sm text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-                            >
-                              <Trash2 size={15} />
-                              <span>Delete Zone</span>
-                            </button>
+                                {/* DELETE ZONE */}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    handleDelete(zone.id);
+                                    setOpenMenuId(null);
+                                  }}
+                                  className="w-full flex items-center gap-2.5 px-4 py-2 text-sm text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 size={15} />
+                                  <span>Delete Zone</span>
+                                </button>
+                            </>)}
                           </div>
                         )}
                       </div>
@@ -2369,50 +2255,52 @@ export function AdminGeofence() {
                       <p className="text-lg font-black text-blue-900 mt-0.5">{viewModalZone.radius} meters</p>
                       <p className="text-[10px] text-blue-600 mt-0.5">Allowed punch perimeter</p>
                     </div>
-                    {/* Quick adjust presets */}
-                    <div className="flex items-center gap-1 mt-2 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const newR = Math.max(20, (viewModalZone.radius || 40) - 10);
-                          saveZoneCoordinates(viewModalZone.id, { radius: newR });
-                          toast.success(`Radius updated to ${newR}m!`);
-                        }}
-                        className="px-2 py-0.5 rounded bg-white hover:bg-blue-100 border border-blue-200 text-blue-800 text-xs font-bold cursor-pointer"
-                        title="Decrease by 10m"
-                      >
-                        -10m
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const newR = Math.min(1000, (viewModalZone.radius || 40) + 10);
-                          saveZoneCoordinates(viewModalZone.id, { radius: newR });
-                          toast.success(`Radius updated to ${newR}m!`);
-                        }}
-                        className="px-2 py-0.5 rounded bg-white hover:bg-blue-100 border border-blue-200 text-blue-800 text-xs font-bold cursor-pointer"
-                        title="Increase by 10m"
-                      >
-                        +10m
-                      </button>
-                      {[30, 50, 100].map((preset) => (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => {
-                            saveZoneCoordinates(viewModalZone.id, { radius: preset });
-                            toast.success(`Radius updated to ${preset}m!`);
-                          }}
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
-                            viewModalZone.radius === preset
-                              ? 'bg-blue-600 text-white'
-                              : 'bg-white hover:bg-blue-100 border border-blue-200 text-blue-700'
-                          }`}
-                        >
-                          {preset}m
-                        </button>
-                      ))}
-                    </div>
+                    {!isTraineeZone(viewModalZone) && (<>
+                        {/* Quick adjust presets */}
+                        <div className="flex items-center gap-1 mt-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const newR = Math.max(20, (viewModalZone.radius || 40) - 10);
+                              saveZoneCoordinates(viewModalZone.id, { radius: newR });
+                              toast.success(`Radius updated to ${newR}m!`);
+                            }}
+                            className="px-2 py-0.5 rounded bg-white hover:bg-blue-100 border border-blue-200 text-blue-800 text-xs font-bold cursor-pointer"
+                            title="Decrease by 10m"
+                          >
+                            -10m
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const newR = Math.min(1000, (viewModalZone.radius || 40) + 10);
+                              saveZoneCoordinates(viewModalZone.id, { radius: newR });
+                              toast.success(`Radius updated to ${newR}m!`);
+                            }}
+                            className="px-2 py-0.5 rounded bg-white hover:bg-blue-100 border border-blue-200 text-blue-800 text-xs font-bold cursor-pointer"
+                            title="Increase by 10m"
+                          >
+                            +10m
+                          </button>
+                          {[30, 50, 100].map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => {
+                                saveZoneCoordinates(viewModalZone.id, { radius: preset });
+                                toast.success(`Radius updated to ${preset}m!`);
+                              }}
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                                viewModalZone.radius === preset
+                                  ? 'bg-blue-600 text-white'
+                                  : 'bg-white hover:bg-blue-100 border border-blue-200 text-blue-700'
+                              }`}
+                            >
+                              {preset}m
+                            </button>
+                          ))}
+                        </div>
+                    </>)}
                   </div>
 
                   <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
@@ -2482,29 +2370,31 @@ export function AdminGeofence() {
                     <Navigation size={14} /> Show & Pop Up on Map
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = viewModalZone;
-                      setViewModalZone(null);
-                      handleStartDrag(target);
-                    }}
-                    className="px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
-                  >
-                    <Move size={14} /> Drag Pin on Map
-                  </button>
+                  {!isTraineeZone(viewModalZone) && (<>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = viewModalZone;
+                          setViewModalZone(null);
+                          handleStartDrag(target);
+                        }}
+                        className="px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                      >
+                        <Move size={14} /> Drag Pin on Map
+                      </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = viewModalZone;
-                      setViewModalZone(null);
-                      handleEdit(target);
-                    }}
-                    className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
-                  >
-                    <Edit2 size={14} /> Edit Zone
-                  </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = viewModalZone;
+                          setViewModalZone(null);
+                          handleEdit(target);
+                        }}
+                        className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                      >
+                        <Edit2 size={14} /> Edit Zone
+                      </button>
+                  </>)}
                 </div>
 
                 <button

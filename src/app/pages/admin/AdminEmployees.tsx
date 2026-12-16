@@ -1,21 +1,19 @@
 import { RequirementGroups, RequirementPhaseSelect } from '../../components/RequirementGroups';
 import { requirementPhase, requirementPhases, type RequirementPhase } from '../../data/requirementPhases';
-import { AcademicFields } from '../../components/AcademicFields';
+
 import { AcademicFilters } from '../../components/AcademicFilters';
-import { emptyGroup, groupLabel, matchesGroup } from '../../utils/academicGroups';
+import { canFilterAcademics, emptyGroup, groupLabel, matchesGroup } from '../../utils/academicGroups';
 import { Users, Search, Plus, Trash2, Camera, CheckCircle, XCircle, Eye, X, User, MapPin, Shield, Printer, FileText, Download, FileCheck, CheckCircle2, ExternalLink, MoreVertical, RefreshCw, Building, ChevronLeft, ChevronRight, Edit3, Check, AlertTriangle, GraduationCap, Clock, ShieldCheck, CheckSquare, Square, Send, UserMinus, Sparkles, Building2, Filter, Upload, FilePlus, Files } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import React, { useState, useEffect, useMemo } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 
-import { FaceCapture } from '../../components/FaceCapture';
-import { isSecurityApiConfigured, registerFace } from '../../services/securityApi';
 import { useApp } from '../../store/AppContext';
 import { Employee, TraineeDocuments, TraineeDocumentFile, RequiredDocument, TraineeDocumentItem } from '../../types';
 import { getPhotoUrl } from '../../services/config';
-import { fetchEmployeeDocuments, fetchAllTraineeDocumentsStore, saveDocumentPassStatus, uploadDocumentToStorage } from '../../services/supabaseService';
-import { campusOptions, departmentOptions, getCoursesForDepartment } from '../../data/academicOptions';
+import { fetchEmployeeDocuments, fetchAllTraineeDocumentsStore, uploadDocumentToStorage } from '../../services/supabaseService';
+import { campusOptions, departmentOptions } from '../../data/academicOptions';
 import { getCampusLocation } from '../../utils/campusLocations';
 import {
   REQUIRED_TRAINEE_DOCUMENTS,
@@ -29,8 +27,7 @@ import { isWithinNegrosOccidental } from '../../utils/geo';
 import { getPaginationWindow } from '../../utils/pagination';
 import { resolveHteLocation, isInvalidHteCompany, hasRealUploadedDocFile } from '../../utils/hteLocation';
 import { getAcademicYearRequiredHours } from '../../data/ojtConstants';
-import { Lock } from 'lucide-react';
-type ModalMode = 'view' | 'add' | 'edit' | 'review' | null;
+type ModalMode = 'view' | 'edit' | 'review' | null;
 
 const BLANK_FORM = {
   name: '',
@@ -75,12 +72,9 @@ export function AdminEmployees() {
     timeRecords,
     geofenceZones,
     addGeofenceZone,
-    registerEmployee,
     updateEmployee,
-    batchUpdateEmployees,
+    approveAndDeployTrainee,
     deleteEmployee,
-    approveEmployee,
-    rejectEmployee,
     settings,
     refreshData,
     hostSupervisors,
@@ -95,10 +89,10 @@ export function AdminEmployees() {
     getEmployeeRequirementSummary,
   } = useApp();
   const [search, setSearch] = useState('');
+  const [deploying, setDeploying] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [modalMode, setModalMode] = useState<ModalMode>(null);
   const [selectedEmp, setSelectedEmp] = useState<Employee | null>(null);
-  const [faceEnrollOpen, setFaceEnrollOpen] = useState(false);
   const [previewInstructorDoc, setPreviewInstructorDoc] = useState<{
     studentName: string;
     studentId: string;
@@ -124,7 +118,6 @@ export function AdminEmployees() {
       if (blobUrl !== url) URL.revokeObjectURL(blobUrl);
     };
   }, [previewInstructorDoc?.fileUrl]);
-  const [form, setForm] = useState(BLANK_FORM);
   const [editForm, setEditForm] = useState(BLANK_FORM);
   const [editingAddress, setEditingAddress] = useState(false);
   const [addressValue, setAddressValue] = useState('');
@@ -641,17 +634,7 @@ export function AdminEmployees() {
     return null;
   };
   const [activeCategoryTab, setActiveCategoryTab] = useState<'student' | 'instructor' | 'hte' | 'pending' | 'documents' | 'all'>('student');
-  const [assigningHte, setAssigningHte] = useState(false);
-  const [selectedHteId, setSelectedHteId] = useState('');
-  const [batchDeployOpen, setBatchDeployOpen] = useState(false);
-  const [deployTargetHteId, setDeployTargetHteId] = useState('');
-  const [deploySelectedStudentIds, setDeploySelectedStudentIds] = useState<string[]>([]);
   const [rosterGroup, setRosterGroup] = useState(emptyGroup);
-  const [deployGroup, setDeployGroup] = useState(emptyGroup);
-  const canFilterGroups = ['admin', 'instructor'].includes(currentUser?.role || '');
-  const [deployStatusFilter, setDeployStatusFilter] = useState<'all' | 'unassigned' | 'assigned'>('all');
-  const [deploySearch, setDeploySearch] = useState('');
-  const [isDeploying, setIsDeploying] = useState(false);
 
   // Document monitoring state
   const location = useLocation();
@@ -771,6 +754,7 @@ export function AdminEmployees() {
   }, [refreshData]);
 
   const currentEmp = getCurrentEmployee();
+  const canFilterGroups = canFilterAcademics(currentUser?.role, currentEmp?.position || currentUser?.position, currentEmp?.role);
   const isLoggedInInstructor = useMemo(() => {
     let cachedRole = '';
     let cachedPosition = '';
@@ -1391,172 +1375,10 @@ export function AdminEmployees() {
       });
   }, [employees, allAvailableHtes, selectedYear, settings?.academicYears, settings?.activeAcademicYear]);
 
-  const deployableTrainees = useMemo(() => {
-    return enrichedEmployees.filter((t) => {
-      if (getEmployeeGroup(t) !== 'student') return false;
-      if (t.approvalStatus === 'rejected') return false;
-      if (!matchesYear(t)) return false;
-      const matchesSearch =
-        !deploySearch ||
-        t.name.toLowerCase().includes(deploySearch.toLowerCase()) ||
-        (t.employeeId && t.employeeId.toLowerCase().includes(deploySearch.toLowerCase())) ||
-        (t.companyName && t.companyName.toLowerCase().includes(deploySearch.toLowerCase()));
-      const matchesCourse = matchesGroup(t, deployGroup);
-      const isAssigned = isTraineeDeployed(t);
-      const matchesStatus =
-        deployStatusFilter === 'all' ||
-        (deployStatusFilter === 'unassigned' && !isAssigned) ||
-        (deployStatusFilter === 'assigned' && isAssigned);
-      return matchesSearch && matchesCourse && matchesStatus;
-    });
-  }, [enrichedEmployees, deploySearch, deployGroup, deployStatusFilter, selectedYear, settings?.academicYears, settings?.activeAcademicYear, allAvailableHtes]);
 
-  const handleBatchDeploy = async () => {
-    if (!deployTargetHteId || deploySelectedStudentIds.length === 0) return;
-    const matchedHte = allAvailableHtes.find((h) => h.id === deployTargetHteId);
-    if (!matchedHte) {
-      toast.error('Selected HTE not found.');
-      return;
-    }
-
-    // Enforce pre-enrollment document check for any selected trainee still in Pending Approval
-    const unverifiedPendingTrainee = deploySelectedStudentIds
-      .map((id) => enrichedEmployees.find((e) => e.id === id))
-      .find((emp) => emp && isPendingApprovalTrainee(emp) && !getTraineeEnrollmentDocGate(emp).isDocsVerified);
-
-    if (unverifiedPendingTrainee) {
-      const gate = getTraineeEnrollmentDocGate(unverifiedPendingTrainee);
-      setBatchDeployOpen(false);
-      openReview(unverifiedPendingTrainee);
-      toast.error(
-        gate.missingCount > 0
-          ? `Cannot enroll & deploy ${unverifiedPendingTrainee.name}: Trainee has uploaded ${gate.uploadedCount}/${gate.totalRequired} required documents (${gate.missingCount} still missing).`
-          : `Before enrolling & deploying ${unverifiedPendingTrainee.name}, please check and approve their uploaded OJT documents first.`
-      );
-      return;
-    }
-
-    setIsDeploying(true);
-    try {
-      const isCtx = (matchedHte.companyName || '').toLowerCase().includes('concentrix');
-      const hteLoc = resolveHteLocation(matchedHte, hostSupervisors, employees, geofenceZones) || {
-        lat: isCtx ? 10.694261 : 10.742858,
-        lng: isCtx ? 122.959987 : 122.970088,
-        radius: 40,
-        address: matchedHte.companyAddress || (isCtx ? 'Helix Service Center, Santa Clara Avenue, Banago, Bacolod City' : 'Domingo Lizares Street, Purok Manpower, Zone 1, Talisay, Negros Occidental, Negros Island Region, 6115, Philippines'),
-        companyName: matchedHte.companyName,
-      };
-
-      const updatedFields: Partial<Employee> = {
-        hteId: matchedHte.id,
-        companyName: matchedHte.companyName,
-        companyAddress: hteLoc.address,
-        supervisorName: matchedHte.name,
-        registrationLocation: {
-          lat: Number(hteLoc.lat),
-          lng: Number(hteLoc.lng),
-          radius: hteLoc.radius,
-          address: hteLoc.address,
-        },
-        registrationRadius: hteLoc.radius,
-        registrationAddress: hteLoc.address,
-        active: true,
-        approvalStatus: 'approved',
-        applicationStatus: 'approved',
-      };
-
-      const targetStudentIds = [...deploySelectedStudentIds];
-      const countDeployed = targetStudentIds.length;
-      const targetCompanyName = matchedHte.companyName;
-
-      // Close modal & show confirmation immediately (batchUpdateEmployees updates state + 30s optimistic shield synchronously!)
-      setBatchDeployOpen(false);
-      setDeploySelectedStudentIds([]);
-      setDeployTargetHteId('');
-      setIsDeploying(false);
-      toast.success(`Successfully assigned & deployed ${countDeployed} trainee${countDeployed > 1 ? 's' : ''} to ${targetCompanyName}!`);
-
-      void batchUpdateEmployees(targetStudentIds, updatedFields).then((success) => {
-        if (!success) {
-          toast.error('Warning: Database sync delayed — retrying on next connection.');
-        }
-      });
-    } catch (err: any) {
-      console.error('Batch deployment error:', err);
-      toast.error('Deployment failed: ' + (err?.message || 'Error'));
-    } finally {
-      setIsDeploying(false);
-    }
-  };
 
   const totalFiltered = Object.values(filteredGroups).reduce((sum, items) => sum + items.length, 0);
 
-  const applyInstantDocApproval = (
-    emp: Employee,
-    updatedDocs: TraineeDocuments,
-    allPassed?: boolean,
-    finalDocStatus?: 'passed' | 'pending' | 'submitted' | 'partial' | 'incomplete',
-    singleDoc?: { docKey: string; status: 'passed' | 'pending'; documentItem: any }
-  ) => {
-    const nextVer = (docMutationVersionRef.current[emp.id] || 0) + 1;
-    docMutationVersionRef.current[emp.id] = nextVer;
-    if (emp.employeeId) {
-      docMutationVersionRef.current[emp.employeeId] = nextVer;
-    }
-
-    // 1. Update cloudTraineeDocsMap synchronously so enrichedEmployees & useEffect never revert the approval!
-    setCloudTraineeDocsMap((prevMap) => {
-      const nextMap = { ...prevMap };
-      const matchKey =
-        Object.keys(nextMap).find(
-          (k) =>
-            k === emp.id ||
-            (emp.employeeId && k === emp.employeeId) ||
-            nextMap[k]?.id === emp.id ||
-            (emp.employeeId && nextMap[k]?.employeeId === emp.employeeId)
-        ) || emp.id;
-      const prevEntry = nextMap[matchKey] || { id: emp.id, employeeId: emp.employeeId, email: emp.email, documents: {} };
-      nextMap[matchKey] = {
-        ...prevEntry,
-        id: emp.id,
-        employeeId: emp.employeeId,
-        email: emp.email,
-        documents: updatedDocs,
-        documentsPassed: allPassed !== undefined ? allPassed : prevEntry.documentsPassed,
-        documentsStatus: finalDocStatus || prevEntry.documentsStatus,
-        updatedAt: new Date().toISOString(),
-      };
-      return nextMap;
-    });
-
-    // 2. Immediately update open modal state (< 2ms, zero flicker)
-    setSelectedEmp((cur) =>
-      cur && (cur.id === emp.id || (emp.employeeId && cur.employeeId === emp.employeeId))
-        ? {
-            ...cur,
-            submittedDocuments: updatedDocs,
-            ...(allPassed !== undefined ? { documentsPassed: allPassed } : {}),
-            ...(finalDocStatus !== undefined ? { documentsStatus: finalDocStatus } : {}),
-          }
-        : cur
-    );
-
-    // 3. Defer heavy 278-employee localStorage serialization + cloud write off the click frame so paint is 0ms instant!
-    setTimeout(() => {
-      void updateEmployee(emp.id, {
-        submittedDocuments: updatedDocs,
-        ...(allPassed !== undefined ? { documentsPassed: allPassed } : {}),
-        ...(finalDocStatus !== undefined ? { documentsStatus: finalDocStatus } : {}),
-        _skipRemoteSync: true,
-      } as any);
-      saveDocumentPassStatus(emp.id, {
-        ...(singleDoc ? { docKey: singleDoc.docKey, status: singleDoc.status, documentItem: singleDoc.documentItem } : {}),
-        ...(allPassed !== undefined ? { allPassed } : {}),
-        ...(finalDocStatus !== undefined ? { documentsStatus: finalDocStatus } : {}),
-        submittedDocuments: updatedDocs,
-      }).catch(console.warn);
-    }, 0);
-  };
 
   const hydrateSelectedEmployeeDocs = (emp: Employee) => {
     const targetId = emp.id || emp.employeeId;
@@ -1613,7 +1435,6 @@ export function AdminEmployees() {
   const openView = (emp: Employee) => {
     if (!emp) return;
     setSelectedEmp(emp);
-    setFaceEnrollOpen(false);
     setEditingAddress(false);
     setAddressValue(resolveEmpHomeAddress(emp));
     setEditingPhone(false);
@@ -1626,7 +1447,6 @@ export function AdminEmployees() {
     if (!emp) return;
     setReviewedDocEmpIds((prev) => (prev.includes(emp.id) ? prev : [...prev, emp.id]));
     setSelectedEmp(emp);
-    setFaceEnrollOpen(false);
     setEditingAddress(false);
     setEditingPhone(false);
     setModalMode('review');
@@ -1640,7 +1460,6 @@ export function AdminEmployees() {
       return;
     }
     setSelectedEmp(emp);
-    setFaceEnrollOpen(false);
     setEditingAddress(false);
     setEditingPhone(false);
     setEditForm({
@@ -1684,7 +1503,7 @@ export function AdminEmployees() {
   };
 
   const handleSaveEdit = async () => {
-    if (!selectedEmp) return;
+    if (!selectedEmp || getEmployeeGroup(selectedEmp) === 'student') return;
     if (!editForm.name.trim()) {
       toast.error('Full Name is required');
       return;
@@ -1781,32 +1600,15 @@ export function AdminEmployees() {
 
   const updEdit = (field: string, val: any) => setEditForm((prev) => ({ ...prev, [field]: val }));
 
-  const openAdd = () => {
-    setForm(BLANK_FORM);
-    setModalMode('add');
-  };
   const closeModal = () => {
     setModalMode(null);
     setSelectedEmp(null);
-    setFaceEnrollOpen(false);
   };
 
-  const handleAdd = () => {
-    const targetAy = selectedYear === 'all' ? settings.activeAcademicYear : selectedYear;
-    registerEmployee({
-      ...form,
-      academicYear: targetAy,
-      requiredHours: getAcademicYearRequiredHours(targetAy, settings?.academicYearHours),
-      faceRegistered: false,
-      active: true,
-      approvalStatus: 'approved',
-      applicationStatus: 'approved',
-    });
-    closeModal();
-  };
 
   const handleDelete = (id: string) => {
     const emp = employees.find((e) => e.id === id || e.employeeId === id);
+    if (!emp || getEmployeeGroup(emp) === 'student') return;
     const name = emp?.name || 'this account';
     if (confirm(`Permanently delete ${name} and remove all associated records from the system and database?`)) {
       deleteEmployee(id);
@@ -1815,42 +1617,6 @@ export function AdminEmployees() {
       }
       toast.success(`${name} was deleted successfully.`);
     }
-  };
-
-  const requestEnrollAndDeploy = (emp: Employee) => {
-    const enrichedEmp =
-      enrichedEmployees.find((e) => e.id === emp.id || (e.employeeId && e.employeeId === emp.employeeId)) || emp;
-    const gate = getTraineeEnrollmentDocGate(enrichedEmp);
-
-    if (isPendingApprovalTrainee(enrichedEmp) && !gate.isDocsVerified) {
-      openReview(enrichedEmp);
-      if (!gate.allUploaded) {
-        toast.warning(
-          `Check Documents First: ${enrichedEmp.name} has uploaded ${gate.uploadedCount}/${gate.totalRequired} required OJT documents (${gate.missingCount} missing). Trainee must pass all required documents before HTE deployment.`,
-          { duration: 6000 }
-        );
-      } else {
-        toast.info(
-          `Check Uploaded Documents First: Please inspect and approve ${enrichedEmp.name}'s ${gate.uploadedCount} uploaded OJT documents before enrolling and deploying to an HTE.`,
-          { duration: 6000 }
-        );
-      }
-      return;
-    }
-
-    const isDeployed = isTraineeDeployed(enrichedEmp);
-    if (!isDeployed) {
-      setDeploySelectedStudentIds([enrichedEmp.id]);
-      setBatchDeployOpen(true);
-      toast.info(`Documents verified! Select a designated Host Training Establishment (HTE) to enroll and deploy ${enrichedEmp.name}.`);
-      return;
-    }
-    approveEmployee(enrichedEmp.id);
-    toast.success(`${enrichedEmp.name} approved & enrolled for Academic Year ${settings.activeAcademicYear}!`);
-  };
-
-  const handleApprove = (emp: Employee) => {
-    requestEnrollAndDeploy(emp);
   };
 
   // Support deep links from Instructor Dashboard (?tab=pending&review=<id> or &deploy=<id>)
@@ -1870,19 +1636,9 @@ export function AdminEmployees() {
     nextParams.delete('deploy');
     setSearchParams(nextParams, { replace: true });
 
-    if (reviewId) {
-      openReview(found);
-    } else if (deployId) {
-      requestEnrollAndDeploy(found);
-    }
+    openReview(found);
   }, [searchParams, enrichedEmployees]);
 
-  const handleReject = (emp: Employee) => {
-    if (confirm(`Decline registration request for ${emp.name}?`)) {
-      rejectEmployee(emp.id);
-      toast.info(`Registration for ${emp.name} declined.`);
-    }
-  };
 
   const getEmpStats = (empId: string) => {
     const targetEmp = employees.find((e) => e.id === empId || e.employeeId === empId);
@@ -1906,7 +1662,6 @@ export function AdminEmployees() {
     return { totalHours, present, late, totalDays: recs.length || (totalHours > 0 ? Math.round(totalHours / 8) : 0) };
   };
 
-  const upd = (f: string, v: string | number) => setForm((p) => ({ ...p, [f]: v }));
 
   const groupConfig = {
     pending: {
@@ -1960,19 +1715,6 @@ export function AdminEmployees() {
             <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${config.badge}`}>{items.length}</span>
           </div>
           <div className="flex items-center gap-2.5">
-            {(group === 'student' || group === 'pending') && (
-              <button
-                type="button"
-                onClick={() => {
-                  setDeploySelectedStudentIds([]);
-                  setBatchDeployOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer"
-              >
-                <Building size={13} />
-                <span>Deploy Trainees to HTE</span>
-              </button>
-            )}
             <span className="text-[11px] uppercase tracking-wide text-gray-400">{countLabel}</span>
           </div>
         </div>
@@ -2164,7 +1906,7 @@ export function AdminEmployees() {
                                   ? 'text-blue-700 bg-blue-50 border-blue-200 hover:bg-blue-100 hover:border-blue-300 ring-1 ring-blue-300/60'
                                   : 'text-amber-700 bg-amber-50 border-amber-200 hover:bg-amber-100 hover:border-amber-300 ring-1 ring-amber-300/60'
                               }`}
-                              title="Click to Check & Verify Trainee Uploaded Documents"
+                              title="Click to View Trainee Uploaded Documents"
                             >
                               {isFullyCertified ? (
                                 <>
@@ -2172,7 +1914,7 @@ export function AdminEmployees() {
                                 </>
                               ) : isSubmittedPendingReview ? (
                                 <>
-                                  <Eye size={12} className="text-blue-600" /> Check Docs ({gate.uploadedCount}/{gate.totalRequired})
+                                  <Eye size={12} className="text-blue-600" /> View Docs ({gate.uploadedCount}/{gate.totalRequired})
                                 </>
                               ) : (
                                 <>
@@ -2240,30 +1982,10 @@ export function AdminEmployees() {
                                 openReview(emp);
                               }}
                               className="px-3 py-1.5 bg-violet-600 hover:bg-violet-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
-                              title="Inspect & Verify Trainee's Uploaded OJT Documents Before Enrolling"
+                              title="View Trainee's Uploaded OJT Documents"
                             >
                               <FileCheck size={13} />
-                              <span>Check Docs ({gate.uploadedCount}/{gate.totalRequired})</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                requestEnrollAndDeploy(emp);
-                              }}
-                              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer ${
-                                gate.isDocsVerified
-                                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                                  : 'bg-slate-200 hover:bg-slate-300 text-slate-700 border border-slate-300'
-                              }`}
-                              title={
-                                gate.isDocsVerified
-                                  ? 'Documents verified — Enroll & Deploy Trainee to Designated HTE'
-                                  : 'Check and approve all uploaded OJT documents first before enrolling & deploying to HTE'
-                              }
-                            >
-                              {gate.isDocsVerified ? <Building size={13} /> : <Lock size={12} />}
-                              <span>Enroll &amp; Deploy HTE</span>
+                              <span>View Docs &amp; Deploy ({gate.uploadedCount}/{gate.totalRequired})</span>
                             </button>
                             <button
                               type="button"
@@ -2275,18 +1997,6 @@ export function AdminEmployees() {
                               title="View Trainee Profile"
                             >
                               <Eye size={15} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleReject(emp);
-                              }}
-                              className="px-2.5 py-1.5 bg-red-50 hover:bg-red-100 text-red-600 rounded-xl text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer"
-                              title="Decline Request"
-                            >
-                              <XCircle size={13} />
-                              Decline
                             </button>
                           </>
                         );
@@ -2306,7 +2016,7 @@ export function AdminEmployees() {
                           <Eye size={16} />
                         </button>
 
-                        {/* Review Documents Button (Trainees Only) */}
+                        {/* View Documents Button (Trainees Only) */}
                         {isTraineeGroup && (
                           <button
                             type="button"
@@ -2321,7 +2031,7 @@ export function AdminEmployees() {
                           </button>
                         )}
 
-                        {/* Edit Trainee/Account Button (Instructors/HTEs only) */}
+                        {/* Edit Account Button (Instructors/HTEs only) */}
                         {!isTraineeGroup && (
                           <button
                             type="button"
@@ -2373,7 +2083,7 @@ export function AdminEmployees() {
                                   }}
                                   className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-gray-700 hover:bg-violet-50 hover:text-violet-700 transition-colors cursor-pointer"
                                 >
-                                  <FileCheck size={14} className="text-violet-600" /> Review Documents
+                                  <FileCheck size={14} className="text-violet-600" /> View Documents
                                 </button>
                               )}
 
@@ -2389,54 +2099,20 @@ export function AdminEmployees() {
                                 </button>
                               )}
 
-                              {isTraineeGroup && (
-                                <button
-                                  onClick={async () => {
-                                    setOpenMenuId(null);
-                                    const gate = getTraineeEnrollmentDocGate(emp);
-                                    if (!gate.allUploaded) {
-                                      openReview(emp);
-                                      toast.warning(
-                                        `${emp.name} has uploaded ${gate.uploadedCount}/${gate.totalRequired} required documents (${gate.missingCount} missing). Inspecting uploaded documents...`
-                                      );
-                                      return;
-                                    }
-                                    const willPass = !gate.isDocsVerified;
-                                    const currentDocs = emp.submittedDocuments || {};
-                                    const updatedDocs: TraineeDocuments = { ...currentDocs };
-                                    REQUIRED_TRAINEE_DOC_KEYS.forEach((k) => {
-                                      const existing = getTraineeDocItem(currentDocs, k);
-                                      if (hasRealUploadedDocFile(existing)) {
-                                        updatedDocs[k] = {
-                                          ...existing!,
-                                          status: willPass ? 'passed' : 'pending',
-                                        };
-                                      }
-                                    });
 
-                                    applyInstantDocApproval(emp, updatedDocs, willPass, willPass ? 'passed' : 'pending');
-                                    toast.success(willPass ? 'All uploaded documents marked as PASSED' : 'Documents marked as PENDING');
-                                  }}
-                                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-gray-700 hover:bg-emerald-50 hover:text-emerald-700 transition-colors cursor-pointer"
-                                >
-                                  <CheckCircle2 size={14} className="text-emerald-600" />
-                                  {getTraineeEnrollmentDocGate(emp).isDocsVerified
-                                    ? 'Set Docs as Pending'
-                                    : 'Approve Uploaded Docs'}
-                                </button>
-                              )}
+                              {!isTraineeGroup && (<>
+                                  <div className="h-px bg-gray-100 my-1" />
 
-                              <div className="h-px bg-gray-100 my-1" />
-
-                              <button
-                                onClick={() => {
-                                  setOpenMenuId(null);
-                                  handleDelete(emp.id);
-                                }}
-                                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-                              >
-                                <Trash2 size={14} /> {isInstructorGroup ? 'Delete Instructor' : 'Delete Trainee'}
-                              </button>
+                                  <button
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      handleDelete(emp.id);
+                                    }}
+                                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                                  >
+                                    <Trash2 size={14} /> {isInstructorGroup ? 'Delete Instructor' : 'Delete HTE'}
+                                  </button>
+                              </>)}
                             </div>
                           )}
                         </div>
@@ -2519,31 +2195,7 @@ export function AdminEmployees() {
                                     }}
                                     className="px-2.5 py-1 bg-violet-600 text-white rounded-lg text-xs font-bold cursor-pointer"
                                   >
-                                    Check Docs ({gate.uploadedCount}/{gate.totalRequired})
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      requestEnrollAndDeploy(emp);
-                                    }}
-                                    className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer ${
-                                      gate.isDocsVerified
-                                        ? 'bg-emerald-600 text-white'
-                                        : 'bg-slate-200 text-slate-700'
-                                    }`}
-                                  >
-                                    {gate.isDocsVerified ? 'Enroll & Deploy' : '🔒 Enroll & Deploy'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleReject(emp);
-                                    }}
-                                    className="px-2.5 py-1 bg-red-50 text-red-600 rounded-lg text-xs cursor-pointer"
-                                  >
-                                    Decline
+                                    View Docs &amp; Deploy ({gate.uploadedCount}/{gate.totalRequired})
                                   </button>
                                 </div>
                               );
@@ -2567,7 +2219,7 @@ export function AdminEmployees() {
                                     openReview(emp);
                                   }}
                                   className="p-1.5 text-violet-600 hover:bg-violet-50 rounded-lg cursor-pointer"
-                                  title="Review Documents"
+                                  title="View Documents"
                                 >
                                   <FileCheck size={15} />
                                 </button>
@@ -2579,21 +2231,23 @@ export function AdminEmployees() {
                                     openEdit(emp);
                                   }}
                                   className="p-1.5 text-amber-600 hover:bg-amber-50 rounded-lg cursor-pointer"
-                                  title={isInstructorGroup ? "Edit Instructor" : "Edit Trainee"}
+                                  title={isInstructorGroup ? "Edit Instructor" : "Edit HTE"}
                                 >
                                   <Edit3 size={15} />
                                 </button>
                               )}
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleDelete(emp.id);
-                                }}
-                                className="p-1.5 text-red-400 hover:bg-red-50 rounded-lg cursor-pointer"
-                                title={isInstructorGroup ? "Delete Instructor" : "Delete Trainee"}
-                              >
-                                <Trash2 size={15} />
-                              </button>
+                              {!isTraineeGroup && (<>
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleDelete(emp.id);
+                                    }}
+                                    className="p-1.5 text-red-400 hover:bg-red-50 rounded-lg cursor-pointer"
+                                    title={isInstructorGroup ? "Delete Instructor" : "Delete HTE"}
+                                  >
+                                    <Trash2 size={15} />
+                                  </button>
+                              </>)}
                             </>
                           )}
                         </div>
@@ -2747,24 +2401,6 @@ export function AdminEmployees() {
               >
                 <RefreshCw size={15} className={isSyncing ? 'animate-spin text-blue-600' : ''} />
                 <span>{isSyncing ? 'Syncing...' : 'Sync Database'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDeploySelectedStudentIds([]);
-                  setBatchDeployOpen(true);
-                }}
-                className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-xl text-sm font-semibold hover:from-blue-700 hover:to-indigo-700 transition-all shadow-sm cursor-pointer"
-              >
-                <Building size={15} />
-                <span>Deploy Trainees to HTE</span>
-              </button>
-              <button
-                onClick={openAdd}
-                className="flex items-center gap-2 px-4 py-2 bg-blue-700 text-white rounded-xl text-sm font-medium hover:bg-blue-800 transition-colors shadow-sm cursor-pointer"
-              >
-                <Plus size={15} />
-                Add Trainee / Account
               </button>
             </>
           )}
@@ -2990,7 +2626,7 @@ export function AdminEmployees() {
                       Trainee Document Monitoring & Compliance Hub
                     </h2>
                     <p className="text-xs text-gray-500 mt-0.5">
-                      Monitor, preview, verify, and certify onboarding credentials (PDFs, Images, and Documents) uploaded in registration or portal
+                      Monitor and preview onboarding credentials (PDFs, Images, and Documents) uploaded in registration or portal
                     </p>
                   </div>
                 </div>
@@ -3212,7 +2848,7 @@ export function AdminEmployees() {
                           ))}
                       </select>
 
-                      {(docSearch || docFilterStatus !== 'all' || docFilterRequirement !== 'all' || docGroup.course || docGroup.section) && (
+                      {(docSearch || docFilterStatus !== 'all' || docFilterRequirement !== 'all' || docGroup.department || docGroup.course || docGroup.section) && (
                         <button
                           type="button"
                           onClick={() => {
@@ -3242,7 +2878,7 @@ export function AdminEmployees() {
                         </span>
                       </h3>
                       <p className="text-xs text-gray-500 mt-0.5">
-                        Inspect attached files, preview PDFs and pictures, verify compliance, or certify all requirements.
+                        Preview uploaded files and check requirement status.
                       </p>
                     </div>
                   </div>
@@ -3537,40 +3173,9 @@ export function AdminEmployees() {
                                     onClick={() => openReview(trainee)}
                                     className="px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-sm shadow-violet-200 transition-all cursor-pointer"
                                   >
-                                    <Eye size={13} /> Review Docs
+                                    <Eye size={13} /> View Docs
                                   </button>
 
-                                  {!isCompliant && (
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        const currentDocs = trainee.submittedDocuments || {};
-                                        const updatedDocs: TraineeDocuments = { ...currentDocs };
-                                        REQUIRED_TRAINEE_DOC_KEYS.forEach((k) => {
-                                          updatedDocs[k] = {
-                                            ...(currentDocs[k] || {
-                                              name: `${k}.pdf`,
-                                              fileType: 'application/pdf',
-                                              size: 0,
-                                              uploadedAt: new Date().toISOString(),
-                                            }),
-                                            status: 'passed',
-                                          };
-                                        });
-
-                                        await updateEmployee(trainee.id, {
-                                          submittedDocuments: updatedDocs,
-                                          documentsPassed: true,
-                                          documentsStatus: 'passed',
-                                        });
-                                        toast.success(`All 10 documents certified as PASSED for ${trainee.name}!`);
-                                      }}
-                                      className="px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 font-bold text-xs inline-flex items-center gap-1 transition-all cursor-pointer"
-                                      title="One-click certify all documents"
-                                    >
-                                      <CheckCircle2 size={13} /> Certify All
-                                    </button>
-                                  )}
                                 </div>
                               </td>
                             </tr>
@@ -3583,7 +3188,7 @@ export function AdminEmployees() {
                               <FileCheck size={36} className="mx-auto mb-2 opacity-30" />
                               <p className="font-semibold text-sm text-gray-700">No trainees matched your filter</p>
                               <p className="text-xs text-gray-400 mt-1">Try resetting search keywords or changing the status filter.</p>
-                              {(docSearch || docFilterStatus !== 'all' || docFilterRequirement !== 'all' || docGroup.course || docGroup.section) && (
+                              {(docSearch || docFilterStatus !== 'all' || docFilterRequirement !== 'all' || docGroup.department || docGroup.course || docGroup.section) && (
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -3664,7 +3269,7 @@ export function AdminEmployees() {
                       Standard Mandatory OJT Requirements ({REQUIRED_TRAINEE_DOCUMENTS.length})
                     </h3>
                     <p className="text-xs text-gray-500 mt-1">
-                      Complete these ten institutional documents before deployment.
+                      These ten pre-requirements can be submitted before or after deployment.
                     </p>
                   </div>
                 </div>
@@ -3967,7 +3572,7 @@ export function AdminEmployees() {
                       ? `Document Compliance: ${selectedEmp?.name || 'Trainee'}`
                       : 'Add New Trainee'}
                   </h3>
-                  {selectedEmp && modalMode !== 'add' && (
+                  {selectedEmp && (
                     <p className="text-xs text-gray-400 font-mono mt-0.5">
                       {selectedEmp.employeeId || 'ID Pending'} • {selectedEmp.course || selectedEmp.department || 'CHMSU'}
                     </p>
@@ -3984,7 +3589,7 @@ export function AdminEmployees() {
                           title="Review Trainee Compliance Documents"
                         >
                           <FileCheck size={14} />
-                          <span className="hidden sm:inline">Review Docs</span>
+                          <span className="hidden sm:inline">View Docs</span>
                         </button>
                       )}
                       {getEmployeeGroup(selectedEmp) !== 'student' && (
@@ -4010,20 +3615,20 @@ export function AdminEmployees() {
                           </button>
                         )
                       )}
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(selectedEmp.id)}
-                        className="p-1.5 rounded-xl text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-                        title={
-                          getEmployeeGroup(selectedEmp) === 'instructor'
-                            ? 'Permanently Delete Instructor'
-                            : getEmployeeGroup(selectedEmp) === 'hte'
-                            ? 'Permanently Delete HTE Supervisor'
-                            : 'Permanently Delete Trainee'
-                        }
-                      >
-                        <Trash2 size={16} />
-                      </button>
+                      {getEmployeeGroup(selectedEmp) !== 'student' && (<>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(selectedEmp.id)}
+                            className="p-1.5 rounded-xl text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                            title={
+                              getEmployeeGroup(selectedEmp) === 'instructor'
+                                ? 'Permanently Delete Instructor'
+                                : 'Permanently Delete HTE Supervisor'
+                            }
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                      </>)}
                     </>
                   )}
                   <button onClick={closeModal} className="p-1.5 text-gray-400 hover:text-gray-600 rounded-xl hover:bg-gray-100 cursor-pointer">
@@ -4034,55 +3639,6 @@ export function AdminEmployees() {
 
               <div className="p-5">
                 {modalMode === 'view' && selectedEmp ? (
-                  faceEnrollOpen ? (
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <p className="font-semibold text-gray-800 text-sm">Enroll face — {selectedEmp.name}</p>
-                          <p className="text-xs text-gray-500">
-                            Use a clear, frontal photo. Saved to the Django server for clock-in verification.
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setFaceEnrollOpen(false)}
-                          className="text-xs text-gray-500 hover:text-gray-800"
-                        >
-                          Back
-                        </button>
-                      </div>
-                      <FaceCapture
-                        mode="register"
-                        employeeName={selectedEmp.name}
-                        autoStart
-                        onSuccess={async (imageData) => {
-                          if (!imageData) {
-                            toast.error('No image captured. Try again or allow the camera.');
-                            setFaceEnrollOpen(false);
-                            return;
-                          }
-                          try {
-                            const res = await registerFace({ employee_id: selectedEmp.id, image: imageData });
-                            if (res.success && res.image_url) {
-                              updateEmployee(selectedEmp.id, { photo: res.image_url, faceRegistered: true });
-                              setSelectedEmp({ ...selectedEmp, photo: res.image_url, faceRegistered: true });
-                              toast.success('Face enrolled on server. Trainee can use clock-in verification.');
-                            } else {
-                              toast.error(res.message || 'Registration failed');
-                            }
-                          } catch (e) {
-                            toast.error(
-                              e instanceof Error
-                                ? e.message
-                                : 'Could not reach the security API. Check URL and API key.'
-                            );
-                          }
-                          setFaceEnrollOpen(false);
-                        }}
-                        onCancel={() => setFaceEnrollOpen(false)}
-                      />
-                    </div>
-                  ) : (
                     (() => {
                       const empGroup = getEmployeeGroup(selectedEmp);
                       const isInstructor = empGroup === 'instructor';
@@ -4189,7 +3745,7 @@ export function AdminEmployees() {
                                     onClick={() => openReview(selectedEmp)}
                                     className="px-3 py-1.5 bg-violet-600 hover:bg-violet-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer"
                                   >
-                                    <FileCheck size={13} /> Review Documents
+                                    <FileCheck size={13} /> View Documents
                                   </button>
                                 ) : (
                                   <button
@@ -4303,131 +3859,14 @@ export function AdminEmployees() {
                                     HTE Placement
                                   </span>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (!assigningHte && isPendingApprovalTrainee(selectedEmp) && !getTraineeEnrollmentDocGate(selectedEmp).isDocsVerified) {
-                                      openReview(selectedEmp);
-                                      toast.warning(
-                                        `Please check and approve ${selectedEmp.name}'s uploaded OJT documents first before enrolling and deploying to an HTE.`
-                                      );
-                                      return;
-                                    }
-                                    setAssigningHte(!assigningHte);
-                                    setSelectedHteId(selectedEmp.hteId || '');
-                                  }}
-                                  className="text-xs font-bold text-blue-700 hover:text-blue-900 underline cursor-pointer"
-                                >
-                                  {assigningHte ? 'Cancel' : selectedEmp.companyName && !selectedEmp.companyName.toLowerCase().includes('pending') ? 'Change HTE' : 'Assign to HTE'}
-                                </button>
                               </div>
 
-                              {assigningHte ? (
-                                <div className="space-y-2 pt-1">
-                                  <label className="text-xs font-medium text-slate-700 block">Select Host Training Establishment (HTE):</label>
-                                  <select
-                                    value={selectedHteId}
-                                    onChange={(e) => setSelectedHteId(e.target.value)}
-                                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white focus:ring-2 focus:ring-blue-500"
-                                  >
-                                    <option value="">-- Choose Host Supervisor / Company --</option>
-                                    {allAvailableHtes.map((h) => (
-                                      <option key={h.id} value={h.id}>
-                                        {h.companyName} — {h.name} ({h.email})
-                                      </option>
-                                    ))}
-                                  </select>
-                                  <div className="flex justify-end gap-2 pt-1">
-                                    <button
-                                      type="button"
-                                      disabled={!selectedHteId}
-                                      onClick={async () => {
-                                        const matchedHost = allAvailableHtes.find((h) => h.id === selectedHteId);
-                                        if (!matchedHost) return;
-
-                                        const isCtx = (matchedHost.companyName || '').toLowerCase().includes('concentrix');
-                                        const hteLoc = resolveHteLocation(matchedHost, hostSupervisors, employees, geofenceZones) || {
-                                          lat: isCtx ? 10.694261 : 10.742858,
-                                          lng: isCtx ? 122.959987 : 122.970088,
-                                          radius: 40,
-                                          address: matchedHost.companyAddress || (isCtx ? 'Helix Service Center, Santa Clara Avenue, Banago, Bacolod City' : 'Domingo Lizares Street, Purok Manpower, Zone 1, Talisay, Negros Occidental, Negros Island Region, 6115, Philippines'),
-                                          companyName: matchedHost.companyName,
-                                        };
-
-                                        const updatedFields: any = {
-                                          employeeId: selectedEmp.employeeId,
-                                          email: selectedEmp.email,
-                                          hteId: matchedHost.id,
-                                          companyName: matchedHost.companyName,
-                                          companyAddress: hteLoc.address,
-                                          supervisorName: matchedHost.name,
-                                          registrationLocation: {
-                                            lat: Number(hteLoc.lat),
-                                            lng: Number(hteLoc.lng),
-                                            radius: hteLoc.radius,
-                                            address: hteLoc.address,
-                                          },
-                                          registrationRadius: hteLoc.radius,
-                                          registrationAddress: hteLoc.address,
-                                          active: true,
-                                          approvalStatus: 'approved',
-                                          applicationStatus: 'approved',
-                                        };
-
-                                        await updateEmployee(selectedEmp.id, updatedFields);
-
-                                        addGeofenceZone({
-                                          id: `station-${selectedEmp.id}`,
-                                          name: `${selectedEmp.name} - Trainee Geofence (${matchedHost.companyName})`,
-                                          address: hteLoc.address,
-                                          lat: Number(hteLoc.lat),
-                                          lng: Number(hteLoc.lng),
-                                          radius: hteLoc.radius,
-                                          active: true,
-                                          academicYear: selectedEmp.academicYear || settings?.activeAcademicYear,
-                                          employeeId: selectedEmp.id,
-                                          userType: 'trainee',
-                                        } as any);
-
-                                        setSelectedEmp((prev) => prev ? {
-                                          ...prev,
-                                          ...updatedFields,
-                                        } : null);
-                                        setAssigningHte(false);
-                                        toast.success(`Assigned ${selectedEmp.name} to ${matchedHost.companyName} with official workplace geofence!`);
-                                      }}
-                                      className="px-3.5 py-1.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 disabled:opacity-50 cursor-pointer shadow-sm"
-                                    >
-                                      Confirm & Assign HTE
-                                    </button>
-                                  </div>
-                                </div>
-                              ) : (
                                 <div className="text-xs text-slate-600">
                                   {selectedEmp.companyName && !selectedEmp.companyName.toLowerCase().includes('pending') ? (
                                     <div className="flex items-center justify-between">
                                       <div>
                                         <p className="font-bold text-slate-900 text-sm">{selectedEmp.companyName}</p>
                                         <p className="text-slate-500 mt-0.5">Supervisor: {selectedEmp.supervisorName || 'N/A'}</p>
-                                        <button
-                                          type="button"
-                                          onClick={async () => {
-                                            if (confirm(`Unassign ${selectedEmp.name} from ${selectedEmp.companyName}?`)) {
-                                              const updatedFields: any = {
-                                                hteId: null,
-                                                companyName: 'Pending Admin Assignment',
-                                                companyAddress: '',
-                                                supervisorName: 'Pending Admin Assignment',
-                                              };
-                                              await updateEmployee(selectedEmp.id, updatedFields);
-                                              setSelectedEmp((prev) => prev ? { ...prev, ...updatedFields } : null);
-                                              toast.success(`Unassigned ${selectedEmp.name} from HTE.`);
-                                            }
-                                          }}
-                                          className="text-[11px] font-bold text-rose-600 hover:text-rose-800 underline mt-1.5 cursor-pointer block"
-                                        >
-                                          Unassign from HTE
-                                        </button>
                                       </div>
                                       <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 rounded-full font-bold text-[10px] uppercase">
                                         Assigned
@@ -4442,7 +3881,6 @@ export function AdminEmployees() {
                                     </div>
                                   )}
                                 </div>
-                              )}
                             </div>
                           )}
 
@@ -4693,48 +4131,6 @@ export function AdminEmployees() {
                                           </button>
                                         )}
 
-                                        <button
-                                          type="button"
-                                          onClick={async () => {
-                                            const newDocStatus: 'passed' | 'pending' = isPassed ? 'pending' : 'passed';
-                                            const currentDocs = selectedEmp.submittedDocuments || {};
-                                            const updatedDocs: TraineeDocuments = {
-                                              ...currentDocs,
-                                              [docItem.key]: {
-                                                ...(currentDocs[docItem.key] || {
-                                                  name: `${docItem.title}.pdf`,
-                                                  fileType: 'application/pdf',
-                                                  size: 0,
-                                                  uploadedAt: new Date().toISOString(),
-                                                }),
-                                                status: newDocStatus,
-                                              },
-                                            };
-                                            const docKeys = REQUIRED_TRAINEE_DOC_KEYS;
-                                            const allPassed = docKeys.every((k) => updatedDocs[k]?.status === 'passed');
-                                            const anyPassed = docKeys.some((k) => updatedDocs[k]?.status === 'passed');
-                                            const finalDocStatus = allPassed ? 'passed' : anyPassed ? 'partial' : 'pending';
-                                            applyInstantDocApproval(
-                                              selectedEmp,
-                                              updatedDocs,
-                                              allPassed,
-                                              finalDocStatus,
-                                              { docKey: docItem.key, status: newDocStatus, documentItem: updatedDocs[docItem.key] }
-                                            );
-                                            toast.success(
-                                              newDocStatus === 'passed'
-                                                ? `${docItem.title} marked as PASSED`
-                                                : `${docItem.title} marked as PENDING`
-                                            );
-                                          }}
-                                          className={`py-1.5 px-3.5 rounded-xl text-xs font-bold border transition-all cursor-pointer shadow-2xs ${
-                                            isPassed
-                                              ? 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100'
-                                              : 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700 shadow-emerald-200'
-                                          }`}
-                                        >
-                                          {isPassed ? 'Revoke' : '✓ Approve'}
-                                        </button>
                                       </div>
                                     </div>
                                   );
@@ -4896,57 +4292,6 @@ export function AdminEmployees() {
                                               </button>
                                             )}
 
-                                            <button
-                                              type="button"
-                                              onClick={async () => {
-                                                const newDocStatus: 'passed' | 'pending' = isPassed ? 'pending' : 'passed';
-                                                const currentDocs = selectedEmp.submittedDocuments || {};
-                                                const updatedDocs: TraineeDocuments = {
-                                                  ...currentDocs,
-                                                  [cReq.id]: {
-                                                    ...(currentDocs[cReq.id] || res.doc || {
-                                                      name: res.fileName || `${cReq.title}.pdf`,
-                                                      fileType: 'application/pdf',
-                                                      size: 0,
-                                                      uploadedAt: new Date().toISOString(),
-                                                    }),
-                                                    status: newDocStatus,
-                                                  },
-                                                };
-                                                const docKeys = REQUIRED_TRAINEE_DOC_KEYS;
-                                                const allPassed = docKeys.every((k) => updatedDocs[k]?.status === 'passed');
-                                                const anyPassed = docKeys.some((k) => updatedDocs[k]?.status === 'passed');
-                                                const finalDocStatus = allPassed ? 'passed' : anyPassed ? 'partial' : 'pending';
-
-                                                applyInstantDocApproval(
-                                                  selectedEmp,
-                                                  updatedDocs,
-                                                  allPassed,
-                                                  finalDocStatus,
-                                                  { docKey: cReq.id, status: newDocStatus, documentItem: updatedDocs[cReq.id] }
-                                                );
-                                                setTimeout(() => {
-                                                  submitRequiredDocument(cReq.id, selectedEmp.id, {
-                                                    fileName: res.fileName || `${cReq.title}.pdf`,
-                                                    fileUrl: res.fileUrl || '',
-                                                    status: newDocStatus === 'passed' ? 'approved' : 'submitted',
-                                                    verificationStatus: newDocStatus === 'passed' ? 'passed' : 'pending',
-                                                  });
-                                                }, 0);
-                                                toast.success(
-                                                  newDocStatus === 'passed'
-                                                    ? `${cReq.title} marked as PASSED`
-                                                    : `${cReq.title} marked as PENDING`
-                                                );
-                                              }}
-                                              className={`py-1.5 px-3.5 rounded-xl text-xs font-bold border transition-all cursor-pointer shadow-2xs ${
-                                                isPassed
-                                                  ? 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100'
-                                                  : 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700 shadow-emerald-200'
-                                              }`}
-                                            >
-                                              {isPassed ? 'Revoke' : '✓ Approve'}
-                                            </button>
                                           </div>
                                         </div>
                                       );
@@ -4975,43 +4320,6 @@ export function AdminEmployees() {
                                           : 'Pending Verification of Registration Documents'}
                                       </span>
                                     </p>
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        const willPass = !isCertified;
-                                        const targetStatus: 'passed' | 'pending' = willPass ? 'passed' : 'pending';
-                                        const currentDocs = selectedEmp.submittedDocuments || {};
-                                        const docKeys = REQUIRED_TRAINEE_DOC_KEYS;
-                                        const updatedDocs: TraineeDocuments = { ...currentDocs };
-                                        docKeys.forEach((k) => {
-                                          updatedDocs[k] = {
-                                            ...(currentDocs[k] || {
-                                              name: `${k}.pdf`,
-                                              type: 'application/pdf',
-                                              size: 0,
-                                              uploadedAt: new Date().toISOString(),
-                                            }),
-                                            status: targetStatus,
-                                          };
-                                        });
-
-                                        applyInstantDocApproval(selectedEmp, updatedDocs, willPass, willPass ? 'passed' : 'pending');
-                                        toast.success(
-                                          willPass
-                                            ? `All ${REQUIRED_TRAINEE_DOCUMENTS.length} required documents marked as PASSED!`
-                                            : 'Documents marked as PENDING verification.'
-                                        );
-                                      }}
-                                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shadow-sm ${
-                                        isCertified
-                                          ? 'bg-amber-100 text-amber-800 hover:bg-amber-200 border border-amber-300'
-                                          : 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-emerald-100'
-                                      }`}
-                                    >
-                                      {isCertified
-                                        ? 'Set All as Pending'
-                                        : `✓ Approve All ${REQUIRED_TRAINEE_DOCUMENTS.length} Documents`}
-                                    </button>
                                   </div>
                                 );
                               })()}
@@ -5116,36 +4424,6 @@ export function AdminEmployees() {
                             </div>
                           )}
 
-                          {/* Server Face Enrollment - Trainees ONLY */}
-                          {isTrainee && (
-                            isSecurityApiConfigured() ? (
-                              <div className="rounded-2xl border border-sky-100 bg-sky-50/80 p-4 space-y-2">
-                                <div className="flex items-center gap-2 text-sky-900">
-                                  <Shield size={16} className="shrink-0" />
-                                  <p className="text-sm font-semibold">Server face enrollment</p>
-                                </div>
-                                <p className="text-xs text-sky-800/90">
-                                  Registers this trainee’s face with{' '}
-                                  <code className="text-[11px] bg-white/70 px-1 rounded">/api/face/register/</code> so
-                                  clock-in uses <code className="text-[11px] bg-white/70 px-1 rounded">employee_id</code>{' '}
-                                  matching this app’s internal ID.
-                                </p>
-                                <button
-                                  type="button"
-                                  onClick={() => setFaceEnrollOpen(true)}
-                                  className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-sky-600 text-white text-sm font-medium hover:bg-sky-700 transition-colors"
-                                >
-                                  <Camera size={16} />
-                                  {selectedEmp.faceRegistered ? 'Re-enroll face (camera)' : 'Enroll face (camera)'}
-                                </button>
-                              </div>
-                            ) : (
-                              <p className="text-xs text-amber-700 bg-amber-50 rounded-xl p-3 border border-amber-100">
-                                Set <code className="text-[11px]">VITE_DJANGO_API_URL</code> (and API key if the server
-                                requires it) to enroll faces on the backend.
-                              </p>
-                            )
-                          )}
 
                           {/* Profile modal footer quick actions */}
                           <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-gray-100">
@@ -5156,7 +4434,7 @@ export function AdminEmployees() {
                                   onClick={() => openReview(selectedEmp)}
                                   className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold transition-all shadow-sm cursor-pointer"
                                 >
-                                  <FileCheck size={14} /> Review Documents
+                                  <FileCheck size={14} /> View Documents
                                 </button>
                               ) : (
                                 <button
@@ -5179,7 +4457,6 @@ export function AdminEmployees() {
                         </div>
                       );
                     })()
-                  )
                 ) : modalMode === 'edit' && selectedEmp ? (
                   <div className="space-y-4">
                     {/* Banner */}
@@ -5524,7 +4801,7 @@ export function AdminEmployees() {
                       </div>
                     </div>
 
-                    {/* Compliance Overview Card & Bulk Approval */}
+                    {/* Document summary and HTE placement */}
                     {(() => {
                       const docKeys = REQUIRED_TRAINEE_DOC_KEYS;
                       const customReqs = getCustomRequirementsForEmp(selectedEmp);
@@ -5557,103 +4834,53 @@ export function AdminEmployees() {
                               </div>
                               <p className="text-xs text-gray-600 mt-1">
                                 {isFullyPassed
-                                  ? `All ${totalReqsCount} compliance credentials uploaded & verified! You can now enroll and deploy ${selectedEmp.name} to a designated HTE.`
+                                  ? `All ${totalReqsCount} compliance credentials uploaded & verified.`
                                   : missingCount > 0
-                                  ? `Trainee has uploaded ${uploadedTotal} of ${totalReqsCount} required documents (${missingCount} still missing). Inspect uploaded files below; trainee must upload all ${totalReqsCount} before HTE deployment.`
-                                  : `All ${totalReqsCount} required documents have been uploaded by ${selectedEmp.name}. Inspect the attachments below and approve them to unlock HTE enrollment & deployment.`}
+                                  ? `Trainee has uploaded ${uploadedTotal} of ${totalReqsCount} required documents (${missingCount} still missing). Missing documents do not prevent approval or deployment.`
+                                  : `All ${totalReqsCount} required documents have been uploaded by ${selectedEmp.name}. View the attachments and their current status below.`}
                               </p>
                             </div>
-
-                            <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                              <button
-                                type="button"
-                                disabled={uploadedTotal === 0}
-                                onClick={async () => {
-                                  const willPass = !isFullyPassed;
-                                  const targetStatus: 'passed' | 'pending' = willPass ? 'passed' : 'pending';
-                                  const currentDocs = selectedEmp.submittedDocuments || {};
-                                  const updatedDocs: TraineeDocuments = { ...currentDocs };
-                                  // Only approve documents that the trainee actually uploaded (never fabricate fake empty PDFs!)
-                                  docKeys.forEach((k) => {
-                                    const existing = getTraineeDocItem(currentDocs, k);
-                                    if (hasRealUploadedDocFile(existing)) {
-                                      updatedDocs[k] = {
-                                        ...existing!,
-                                        status: targetStatus,
-                                      };
-                                    }
-                                  });
-                                  customReqs.forEach((cr) => {
-                                    const res = resolveCustomTraineeDoc(selectedEmp, cr);
-                                    if (res.hasFile && res.doc) {
-                                      (updatedDocs as any)[cr.id] = {
-                                        ...res.doc,
-                                        status: targetStatus,
-                                      };
-                                    }
-                                  });
-
-                                  const allCompleteAndPassed = willPass && missingCount === 0;
-                                  const finalDocStatus = allCompleteAndPassed
-                                    ? 'passed'
-                                    : uploadedTotal > 0
-                                    ? 'partial'
-                                    : 'pending';
-
-                                  applyInstantDocApproval(selectedEmp, updatedDocs, allCompleteAndPassed, finalDocStatus);
-                                  if (willPass && missingCount > 0) {
-                                    toast.info(
-                                      `Approved ${uploadedTotal} uploaded document(s). ${selectedEmp.name} still needs to upload ${missingCount} missing document(s) before HTE deployment.`
-                                    );
-                                  } else {
-                                    toast.success(
-                                      allCompleteAndPassed
-                                        ? `All ${totalReqsCount} uploaded documents verified & approved! Ready to enroll & deploy ${selectedEmp.name} to HTE.`
-                                        : `Documents marked as PENDING for ${selectedEmp.name}`
-                                    );
-                                  }
-                                }}
-                                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all shadow-sm shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                                  isFullyPassed
-                                    ? 'bg-amber-100 text-amber-800 hover:bg-amber-200 border border-amber-300'
-                                    : 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-emerald-200'
-                                }`}
-                              >
-                                {isFullyPassed
-                                  ? 'Mark Uploaded as Pending'
-                                  : uploadedTotal === 0
-                                  ? 'No Uploaded Docs Yet'
-                                  : missingCount > 0
-                                  ? `✓ Approve ${uploadedTotal} Uploaded Docs`
-                                  : `✓ Approve All ${totalReqsCount} Uploaded Docs`}
-                              </button>
-
                               {isPendingApprovalTrainee(selectedEmp) && (
-                                <button
-                                  type="button"
-                                  disabled={!isFullyPassed}
-                                  onClick={() => {
-                                    const targetEmp = selectedEmp;
-                                    closeModal();
-                                    setDeploySelectedStudentIds([targetEmp.id]);
-                                    setBatchDeployOpen(true);
+                                <form
+                                  className="flex flex-col gap-2 sm:min-w-64"
+                                  onSubmit={async event => {
+                                    event.preventDefault();
+                                    if (deploying) return;
+                                    const id = new FormData(event.currentTarget).get('hte');
+                                    const host = allAvailableHtes.find(h => h.id === id);
+                                    if (!host) return;
+                                    setDeploying(true);
+                                    try {
+                                      const saved = await approveAndDeployTrainee(selectedEmp.id, host);
+                                      if (!saved) {
+                                        toast.error('Deployment could not be confirmed. Refresh the roster and try again.');
+                                        return;
+                                      }
+                                      toast.success(selectedEmp.name + ' approved and deployed to ' + host.companyName);
+                                      closeModal();
+                                    } catch {
+                                      toast.error('Unable to save deployment. Please try again.');
+                                    } finally {
+                                      setDeploying(false);
+                                    }
                                   }}
-                                  className={`px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-all shadow-sm cursor-pointer ${
-                                    isFullyPassed
-                                      ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-blue-200'
-                                      : 'bg-gray-200 text-gray-500 cursor-not-allowed border border-gray-300'
-                                  }`}
-                                  title={
-                                    isFullyPassed
-                                      ? 'Proceed to enroll & deploy this trainee to their designated HTE'
-                                      : 'Approve all required uploaded documents first to unlock HTE enrollment & deployment'
-                                  }
                                 >
-                                  {isFullyPassed ? <Building size={14} /> : <Lock size={13} />}
-                                  <span>Enroll &amp; Deploy to HTE →</span>
-                                </button>
+                                  <label className="text-xs font-semibold text-slate-700">
+                                    Host Training Establishment
+                                    <select name="hte" required defaultValue="" disabled={deploying}
+                                      className="mt-1 block w-full max-w-xs rounded-xl border border-slate-300 bg-white p-2 text-sm">
+                                      <option value="" disabled>Select HTE</option>
+                                      {allAvailableHtes.map(h => (
+                                        <option key={h.id} value={h.id}>{h.companyName} · {h.name}</option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                  <button type="submit" disabled={deploying || !allAvailableHtes.length}
+                                    className="rounded-xl bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50">
+                                    {deploying ? 'Deploying…' : 'Approve & Deploy'}
+                                  </button>
+                                </form>
                               )}
-                            </div>
                           </div>
                         </div>
                       );
@@ -5899,63 +5126,6 @@ export function AdminEmployees() {
                                 </button>
                               )}
 
-                              <button
-                                type="button"
-                                disabled={!hasFile}
-                                onClick={async () => {
-                                  if (!hasFile) {
-                                    toast.warning(`Trainee has not uploaded "${docItem.title}" yet.`);
-                                    return;
-                                  }
-                                  const newDocStatus: 'passed' | 'pending' = isPassed ? 'pending' : 'passed';
-                                  const currentDocs = selectedEmp.submittedDocuments || {};
-                                  const existingDoc = getTraineeDocItem(currentDocs, docItem.key);
-                                  const updatedDocs: TraineeDocuments = {
-                                    ...currentDocs,
-                                    [docItem.key]: {
-                                      ...(existingDoc || {
-                                        name: resolvedFiles[0]?.name || `${docItem.title}`,
-                                        fileType: resolvedFiles[0]?.fileType || 'application/pdf',
-                                        size: resolvedFiles[0]?.size || 1,
-                                        fileUrl: resolvedFiles[0]?.fileUrl,
-                                        dataUrl: resolvedFiles[0]?.dataUrl,
-                                        uploadedAt: new Date().toISOString(),
-                                      }),
-                                      status: newDocStatus,
-                                    },
-                                  };
-                                  const docKeys = REQUIRED_TRAINEE_DOC_KEYS;
-                                  const allPassed = docKeys.every((k) => {
-                                    const d = getTraineeDocItem(updatedDocs, k);
-                                    return hasRealUploadedDocFile(d) && d?.status === 'passed';
-                                  });
-                                  const anyPassed = docKeys.some((k) => getTraineeDocItem(updatedDocs, k)?.status === 'passed');
-                                  const finalDocStatus = allPassed ? 'passed' : anyPassed ? 'partial' : 'pending';
-
-                                  applyInstantDocApproval(
-                                    selectedEmp,
-                                    updatedDocs,
-                                    allPassed,
-                                    finalDocStatus,
-                                    { docKey: docItem.key, status: newDocStatus, documentItem: updatedDocs[docItem.key] }
-                                  );
-                                  toast.success(
-                                    newDocStatus === 'passed'
-                                      ? `${docItem.title} marked as PASSED`
-                                      : `${docItem.title} marked as PENDING`
-                                  );
-                                }}
-                                className={`py-1.5 px-3.5 rounded-xl text-xs font-bold border transition-all shadow-2xs ${
-                                  !hasFile
-                                    ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                                    : isPassed
-                                    ? 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100 cursor-pointer'
-                                    : 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700 shadow-emerald-200 cursor-pointer'
-                                }`}
-                                title={!hasFile ? 'Trainee must upload this document first before approval' : undefined}
-                              >
-                                {!hasFile ? 'Awaiting Upload' : isPassed ? 'Revoke' : '✓ Approve'}
-                              </button>
                             </div>
                           </div>
                         );
@@ -6168,54 +5338,6 @@ export function AdminEmployees() {
                                     </button>
                                   )}
 
-                                  {/* Approve / Revoke */}
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      const newDocStatus: 'passed' | 'pending' = isPassed ? 'pending' : 'passed';
-                                      const currentDocs = selectedEmp.submittedDocuments || {};
-                                      const updatedDocs = {
-                                        ...currentDocs,
-                                        [cReq.id]: {
-                                          ...((currentDocs as any)[cReq.id] || cDoc || {
-                                            name: res.fileName || `${cReq.title}.pdf`,
-                                            fileType: 'application/pdf',
-                                            size: 0,
-                                            uploadedAt: new Date().toISOString(),
-                                          }),
-                                          status: newDocStatus,
-                                        },
-                                      };
-
-                                      applyInstantDocApproval(
-                                        selectedEmp,
-                                        updatedDocs as any,
-                                        undefined,
-                                        undefined,
-                                        { docKey: cReq.id, status: newDocStatus, documentItem: (updatedDocs as any)[cReq.id] }
-                                      );
-                                      setTimeout(() => {
-                                        submitRequiredDocument(cReq.id, selectedEmp.id, {
-                                          fileName: res.fileName || `${cReq.title}.pdf`,
-                                          fileUrl: res.fileUrl || '',
-                                          status: newDocStatus === 'passed' ? 'approved' : 'submitted',
-                                          verificationStatus: newDocStatus === 'passed' ? 'passed' : 'pending',
-                                        });
-                                      }, 0);
-                                      toast.success(
-                                        newDocStatus === 'passed'
-                                          ? `${cReq.title} marked as PASSED`
-                                          : `${cReq.title} marked as PENDING`
-                                      );
-                                    }}
-                                    className={`py-1.5 px-3.5 rounded-xl text-xs font-bold border transition-all cursor-pointer shadow-2xs ${
-                                      isPassed
-                                        ? 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100'
-                                        : 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700 shadow-emerald-200'
-                                    }`}
-                                  >
-                                    {isPassed ? 'Revoke' : '✓ Approve'}
-                                  </button>
                                 </div>
                               </div>
                             );
@@ -6237,124 +5359,11 @@ export function AdminEmployees() {
                         onClick={closeModal}
                         className="px-5 py-2 text-xs font-bold text-white bg-gray-800 hover:bg-gray-900 rounded-xl transition-colors cursor-pointer"
                       >
-                        Done Reviewing
+                        Close
                       </button>
                     </div>
                   </div>
-                ) : (
-                  <div className="space-y-3">
-                      {[
-                        { label: 'Full Name', field: 'name', placeholder: 'Juan Dela Cruz' },
-                        { label: 'Email', field: 'email', placeholder: 'email@example.com' },
-                        { label: 'Contact Number (Philippines +639...)', field: 'contactPhone', placeholder: '+639123456789' },
-                        { label: 'Employee ID', field: 'employeeId', placeholder: 'OJT-2024-XXX (optional)' },
-                        { label: 'Company Name', field: 'companyName', placeholder: 'Company Name' },
-                        { label: 'Supervisor', field: 'supervisorName', placeholder: 'Mr./Ms. Supervisor' },
-                      ].map(({ label, field, placeholder }) => (
-                      <div key={field}>
-                        <label className="text-xs font-semibold text-gray-600 block mb-1">{label}</label>
-                        <input
-                          value={((form as Record<string, any>)[field] as string) ?? ''}
-                          onChange={(e) => {
-                            if (field === 'contactPhone') {
-                              let val = e.target.value.replace(/[^\d+]/g, '');
-                              if (val.startsWith('09')) val = '+639' + val.slice(2);
-                              else if (val.startsWith('9')) val = '+639' + val.slice(1);
-                              else if (val.startsWith('639')) val = '+639' + val.slice(3);
-                              if (!val.startsWith('+639') && val.length > 0) {
-                                if (val.startsWith('+')) val = '+639' + val.slice(1).replace(/^639?/, '');
-                                else val = '+639' + val;
-                              }
-                              upd(field, val.slice(0, 13));
-                            } else {
-                              upd(field, e.target.value);
-                            }
-                          }}
-                          placeholder={placeholder}
-                          className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50"
-                        />
-                      </div>
-                    ))}
-                    <div>
-                      <label className="text-xs font-semibold text-gray-600 block mb-1">Campus</label>
-                      <select
-                        value={form.campus}
-                        onChange={(e) => upd('campus', e.target.value)}
-                        className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50"
-                      >
-                        <option value="">Select Campus</option>
-                        {campusOptions.map((campus) => <option key={campus} value={campus}>{campus}</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-gray-600 block mb-1">School</label>
-                      <select
-                        value={form.schoolName}
-                        onChange={(e) => upd('schoolName', e.target.value)}
-                        className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50"
-                      >
-                        <option value="">Select School</option>
-                        <option value="Carlos Hilado Memorial State University">
-                          Carlos Hilado Memorial State University
-                        </option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-gray-600 block mb-1">Department</label>
-                      <select
-                        value={form.department}
-                        onChange={(e) => {
-                          upd('department', e.target.value);
-                          upd('course', '');
-                        }}
-                        className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50"
-                      >
-                        <option value="">Select Department</option>
-                        {departmentOptions.map((department) => <option key={department} value={department}>{department}</option>)}
-                      </select>
-                    </div>
-                    <AcademicFields course={form.course} section={form.section}
-                      suggestions={getCoursesForDepartment(form.department, form.campus)}
-                      onChange={upd} />
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="text-xs font-semibold text-gray-600 block mb-1">Start Date</label>
-                        <input
-                          type="date"
-                          value={form.startDate}
-                          onChange={(e) => upd('startDate', e.target.value)}
-                          className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs font-semibold text-gray-600 block mb-1">End Date</label>
-                        <input
-                          type="date"
-                          value={form.endDate}
-                          onChange={(e) => upd('endDate', e.target.value)}
-                          className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50"
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-gray-600 block mb-1">Required OJT Hours</label>
-                      <input
-                        type="number"
-                        value={600}
-                        readOnly
-                        disabled
-                        title="All trainees are required to render 600 OJT hours"
-                        className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm bg-gray-100 text-gray-600 cursor-not-allowed"
-                      />
-                    </div>
-                    <button
-                      onClick={handleAdd}
-                      className="w-full py-3 bg-blue-700 text-white rounded-xl font-semibold text-sm hover:bg-blue-800 transition-colors mt-2"
-                    >
-                      Add Trainee
-                    </button>
-                  </div>
-                )}
+                ) : null}
               </div>
             </motion.div>
           </motion.div>
@@ -6622,289 +5631,6 @@ export function AdminEmployees() {
         </div>
       )}
 
-      {/* Batch Trainee Deployment to HTE Modal */}
-      {batchDeployOpen && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-3xl w-full max-w-4xl shadow-2xl max-h-[92vh] flex flex-col overflow-hidden animate-in fade-in duration-200">
-            {/* Modal Header */}
-            <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 bg-gradient-to-r from-blue-900 via-blue-800 to-indigo-900 text-white">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-white/10 flex items-center justify-center border border-white/20">
-                  <Building className="text-blue-200" size={20} />
-                </div>
-                <div>
-                  <h3 className="font-extrabold text-base">Deploy Trainees to HTE</h3>
-                  <p className="text-xs text-blue-200">
-                    Assign student interns to an approved Host Training Establishment with official workplace geofence
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setBatchDeployOpen(false)}
-                className="p-2 rounded-full hover:bg-white/10 text-white/80 hover:text-white transition-colors cursor-pointer"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            {/* Modal Content */}
-            <div className="flex-1 overflow-y-auto p-6 space-y-6 bg-slate-50/50">
-              {/* Step 1: Select Target HTE */}
-              <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3 shadow-xs">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold uppercase tracking-wider text-blue-900 flex items-center gap-2">
-                    <span className="w-5 h-5 rounded-full bg-blue-600 text-white inline-flex items-center justify-center text-[10px]">1</span>
-                    Select Host Training Establishment (HTE)
-                  </label>
-                  <span className="text-[11px] text-slate-500 font-medium">
-                    {allAvailableHtes.length} partner establishments registered
-                  </span>
-                </div>
-
-                <select
-                  value={deployTargetHteId}
-                  onChange={(e) => setDeployTargetHteId(e.target.value)}
-                  className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-800 focus:bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all cursor-pointer"
-                >
-                  <option value="">-- Choose Host Training Establishment --</option>
-                  {allAvailableHtes.map((h) => (
-                    <option key={h.id} value={h.id}>
-                      {h.companyName} — {h.name} ({h.internCount} currently assigned)
-                    </option>
-                  ))}
-                </select>
-
-                {(() => {
-                  const targetHte = allAvailableHtes.find((h) => h.id === deployTargetHteId);
-                  if (!targetHte) return null;
-                  return (
-                    <div className="p-3 bg-blue-50/80 rounded-xl border border-blue-200/80 text-xs text-blue-900 space-y-1">
-                      <div className="flex justify-between items-center">
-                        <span className="font-bold text-sm">{targetHte.companyName}</span>
-                        <span className="px-2 py-0.5 rounded-full bg-blue-200 text-blue-800 font-bold text-[10px]">
-                          {targetHte.internCount} Interns Deployed
-                        </span>
-                      </div>
-                      <p className="text-blue-700">Representative: <strong>{targetHte.name}</strong> • {targetHte.email}</p>
-                      <p className="text-slate-600 text-[11px] flex items-center gap-1">
-                        <MapPin size={12} className="text-blue-600 shrink-0" />
-                        {targetHte.companyAddress || 'Official workplace address on file'}
-                      </p>
-                    </div>
-                  );
-                })()}
-              </div>
-
-              {/* Step 2: Select Trainees to Deploy */}
-              <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4 shadow-xs">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <label className="text-xs font-bold uppercase tracking-wider text-blue-900 flex items-center gap-2">
-                    <span className="w-5 h-5 rounded-full bg-blue-600 text-white inline-flex items-center justify-center text-[10px]">2</span>
-                    Select Trainees to Deploy
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const eligibleIds = deployableTrainees
-                          .filter((t) => !isPendingApprovalTrainee(t) || getTraineeEnrollmentDocGate(t).isDocsVerified)
-                          .map((t) => t.id);
-                        const skipped = deployableTrainees.length - eligibleIds.length;
-                        setDeploySelectedStudentIds(eligibleIds);
-                        if (skipped > 0) {
-                          toast.info(`Selected ${eligibleIds.length} document-verified trainee(s). ${skipped} pending trainee(s) require document check first.`);
-                        }
-                      }}
-                      className="text-xs font-bold text-blue-600 hover:text-blue-800 cursor-pointer"
-                    >
-                      Select All Verified ({deployableTrainees.filter((t) => !isPendingApprovalTrainee(t) || getTraineeEnrollmentDocGate(t).isDocsVerified).length})
-                    </button>
-                    <span className="text-slate-300">•</span>
-                    <button
-                      type="button"
-                      onClick={() => setDeploySelectedStudentIds([])}
-                      className="text-xs font-bold text-slate-500 hover:text-slate-700 cursor-pointer"
-                    >
-                      Deselect All
-                    </button>
-                  </div>
-                </div>
-
-                {/* Filters */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="relative">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
-                    <input
-                      type="text"
-                      value={deploySearch}
-                      onChange={(e) => setDeploySearch(e.target.value)}
-                      placeholder="Search trainee by name, ID..."
-                      className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-
-                  <select
-                    value={deployStatusFilter}
-                    onChange={(e) => setDeployStatusFilter(e.target.value as any)}
-                    className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-blue-500"
-                  >
-                    <option value="all">All Trainees</option>
-                    <option value="unassigned">Unassigned Trainees Only</option>
-                    <option value="assigned">Already Assigned Trainees</option>
-                  </select>
-
-                  {canFilterGroups && (
-                    <AcademicFilters rows={allTrainees} value={deployGroup} onChange={setDeployGroup} />
-                  )}
-                </div>
-
-                {/* Trainees List Table */}
-                <div className="border border-slate-200 rounded-xl max-h-72 overflow-y-auto divide-y divide-slate-100">
-                  {deployableTrainees.length === 0 ? (
-                    <div className="py-8 text-center text-xs text-slate-400">
-                      No trainees found matching the selected filters.
-                    </div>
-                  ) : (
-                    deployableTrainees.map((student) => {
-                      const isSelected = deploySelectedStudentIds.includes(student.id);
-                      const isAssigned = Boolean(
-                        (student.hteId || (student.companyName && !isInvalidHteCompany(student.companyName))) &&
-                        !isInvalidHteCompany(student.companyName)
-                      );
-                      const studentHteName = (student.companyName && !isInvalidHteCompany(student.companyName))
-                        ? student.companyName
-                        : (student.hteId && hteLookup[student.hteId]?.companyName ? hteLookup[student.hteId].companyName : null);
-                      const docGate = getTraineeEnrollmentDocGate(student);
-                      const isPendingStudent = isPendingApprovalTrainee(student);
-                      const blockedByDocs = isPendingStudent && !docGate.isDocsVerified;
-                      return (
-                        <div
-                          key={student.id}
-                          onClick={() => {
-                            if (blockedByDocs) {
-                              setBatchDeployOpen(false);
-                              openReview(student);
-                              toast.warning(
-                                docGate.missingCount > 0
-                                  ? `${student.name} has uploaded ${docGate.uploadedCount}/${docGate.totalRequired} required documents (${docGate.missingCount} missing). Inspecting uploaded documents...`
-                                  : `Please check and approve ${student.name}'s uploaded OJT documents first before enrolling & deploying to an HTE.`
-                              );
-                              return;
-                            }
-                            setDeploySelectedStudentIds((prev) =>
-                              prev.includes(student.id)
-                                ? prev.filter((id) => id !== student.id)
-                                : [...prev, student.id]
-                            );
-                          }}
-                          className={`flex items-center justify-between p-3 cursor-pointer transition-colors ${
-                            isSelected
-                              ? 'bg-blue-50/70'
-                              : blockedByDocs
-                              ? 'bg-amber-50/30 hover:bg-amber-50/60'
-                              : 'hover:bg-slate-50'
-                          }`}
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <input
-                              type="checkbox"
-                              checked={isSelected}
-                              disabled={blockedByDocs}
-                              onChange={() => {}}
-                              className="rounded text-blue-600 focus:ring-blue-500 h-4 w-4 pointer-events-none disabled:opacity-40"
-                            />
-                            <div className="min-w-0">
-                              <p className="text-xs font-bold text-slate-900 truncate">{student.name}</p>
-                              <p className="text-[11px] text-slate-500 font-mono truncate">
-                                {student.employeeId || student.email} • {groupLabel(student)}
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setBatchDeployOpen(false);
-                                openReview(student);
-                              }}
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border inline-flex items-center gap-1 cursor-pointer ${
-                                docGate.isDocsVerified
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                                  : docGate.allUploaded
-                                  ? 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
-                                  : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
-                              }`}
-                              title="Click to inspect trainee's uploaded OJT documents"
-                            >
-                              <FileCheck size={10} />
-                              {docGate.isDocsVerified
-                                ? `✓ ${docGate.totalRequired}/${docGate.totalRequired} Docs Verified`
-                                : docGate.allUploaded
-                                ? `Check Docs (${docGate.uploadedCount}/${docGate.totalRequired})`
-                                : `${docGate.uploadedCount}/${docGate.totalRequired} Uploaded`}
-                            </button>
-
-                            {isAssigned && studentHteName ? (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
-                                {studentHteName}
-                              </span>
-                            ) : (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
-                                Unassigned
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-
-                <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span>Selected for deployment: <strong>{deploySelectedStudentIds.length}</strong> trainees</span>
-                  <span>Total filtered: <strong>{deployableTrainees.length}</strong></span>
-                </div>
-              </div>
-            </div>
-
-            {/* Modal Footer */}
-            <div className="flex items-center justify-between px-6 py-4 border-t border-slate-200 bg-white">
-              <button
-                type="button"
-                onClick={() => setBatchDeployOpen(false)}
-                className="px-4 py-2 border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-bold text-slate-700 transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-
-              <button
-                type="button"
-                disabled={!deployTargetHteId || deploySelectedStudentIds.length === 0 || isDeploying}
-                onClick={handleBatchDeploy}
-                className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-600/20 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-              >
-                {isDeploying ? (
-                  <>
-                    <RefreshCw size={14} className="animate-spin" />
-                    <span>Deploying Trainees...</span>
-                  </>
-                ) : (
-                  <>
-                    <Check size={14} />
-                    <span>
-                      Deploy {deploySelectedStudentIds.length} Trainees to{' '}
-                      {allAvailableHtes.find((h) => h.id === deployTargetHteId)?.companyName || 'HTE'}
-                    </span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Add Document Requirement / Template Modal */}
       {showAddDocModal && (

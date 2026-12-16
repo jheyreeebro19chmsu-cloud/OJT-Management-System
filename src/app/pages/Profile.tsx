@@ -34,7 +34,7 @@ import { toast } from 'sonner';
 import { useApp } from '../store/AppContext';
 import type { Employee } from '../types';
 import type { TraineeDocuments, TraineeDocumentItem } from '../types';
-import { campusOptions, departmentOptions, getCoursesForDepartment } from '../data/academicOptions';
+import { campusOptions, departmentOptions } from '../data/academicOptions';
 import { getPhotoUrl } from '../services/config';
 import { isSecurityApiConfigured, registerFace } from '../services/securityApi';
 import { getCurrentLocation, reverseGeocode, isWithinNegrosOccidental } from '../utils/geo';
@@ -174,7 +174,7 @@ export function Profile() {
     companyName: (currentUser as any)?.companyName || 'Host Training Establishment',
     supervisorName: (currentUser as any)?.supervisorName || 'HTE Supervisor',
     schoolName: (currentUser as any)?.schoolName || 'Carlos Hilado Memorial State University',
-    campus: (currentUser as any)?.campus || 'Talisay Campus',
+    campus: (currentUser as any)?.campus || '',
     course: (currentUser as any)?.course || '',
     section: (currentUser as any)?.section || '',
     startDate: (currentUser as any)?.startDate || new Date().toISOString().split('T')[0],
@@ -434,6 +434,10 @@ export function Profile() {
   const progressPct = reqHours > 0 ? Math.min((totalHours / reqHours) * 100, 100) : 0;
 
   const handleSave = () => {
+    if (!form.course && (form.department !== employee.department || employee.course)) {
+      toast.error('Select a course for your college.');
+      return;
+    }
     const finalAddress = form.residentialAddress?.trim() || [form.street, form.barangay, form.city, form.province].filter(Boolean).join(', ');
 
     updateEmployee(employee.id, {
@@ -701,7 +705,7 @@ export function Profile() {
                   </select>
                 </div>
                 <CourseField course={form.course}
-                  suggestions={getCoursesForDepartment(form.department, form.campus)}
+                  department={form.department}
                   onChange={(value) => setForm((p) => ({ ...p, course: value }))} />
                 <InfoRow label="Section" value={employee.section || "N/A"} />
               </div>
