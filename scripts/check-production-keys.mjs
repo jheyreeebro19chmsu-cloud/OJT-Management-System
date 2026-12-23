@@ -19,4 +19,8 @@ if (process.env.VERCEL_ENV === 'production') {
       throw new Error('Remove server credentials from ' + name);
     }
   }
+  if (secret) {
+    const { verifyProductionStorage } = await import('./verify-production-storage.mjs');
+    await verifyProductionStorage(process.env);
+  }
 }
