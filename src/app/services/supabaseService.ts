@@ -469,7 +469,7 @@ export function broadcastLiveEvent(type: LiveSyncEventType, payload: any): void 
   if (typeof window === 'undefined') return;
   ensureLiveSyncChannels();
   // Public broadcasts only invalidate attendance. Recipients reload through their own session.
-  const shared = type === 'task_updated' || type === 'attendance_updated' ? {} : payload;
+  const shared = type === 'task_updated' || type === 'attendance_updated' || type === 'document_uploaded' ? {} : payload;
   const message = { type, payload: shared, senderId: LIVE_CLIENT_ID, ts: Date.now() };
 
   // 0. Instant same-tab DOM event for live DTTR / Attendance views (<1ms)
@@ -614,6 +614,20 @@ export async function uploadDocumentToStorage(
       contentType = optimized.type || fileDataOrBlob.type || 'application/octet-stream';
     }
 
+    if (employeeId !== 'instructor_templates') {
+      const ticket = await fetch('/api/documents?action=private-upload&owner=' + encodeURIComponent(employeeId), {
+        method: 'POST',
+        headers: await attendanceHeaders(),
+      });
+      if (!ticket.ok) throw new Error('Private upload authorization failed');
+      const grant = await ticket.json();
+      const result = await supabase.storage.from('dtr-private')
+        .uploadToSignedUrl(grant.path, grant.token, blob, { contentType });
+      if (result.error) throw result.error;
+      const view = new URL('/api/documents', window.location.origin);
+      view.search = new URLSearchParams({ action: 'private-file', owner: grant.owner, file: grant.file }).toString();
+      return view.href;
+    }
     const cleanEmpId = (employeeId || 'unassigned').replace(/[^a-zA-Z0-9_-]/g, '_');
     const rawExt = fileName?.split('.').pop() || '';
     const ext = rawExt
@@ -734,6 +748,7 @@ export async function uploadDocumentToStorage(
       } catch {}
     }
   } catch (err) {
+    if (employeeId !== 'instructor_templates') throw new Error('Private document upload failed');
     console.warn('uploadDocumentToStorage notice:', err);
   }
 
@@ -1276,25 +1291,13 @@ export async function fetchAllTraineeDocumentsStore(forceFresh: boolean = false)
   }
   // 1. Fast zero-DB API read (/api/documents serves write-through server memory cache; ?fresh=1 bypasses cross-Lambda CDN lag post-mutation!)
   try {
-    const res = await fetch(`/api/documents?action=get-all-trainee-documents${forceFresh ? '&fresh=1' : ''}`);
+    const res = await fetch(`/api/documents?action=get-all-trainee-documents${forceFresh ? '&fresh=1' : ''}`, { headers: await attendanceHeaders() });
     if (res.ok) {
       const parsed = await res.json();
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         if (_storesBootstrapCache.data) {
           _storesBootstrapCache.data.traineeDocuments = parsed;
         }
-        return parsed;
-      }
-    }
-  } catch {}
-
-  // 2. Direct public Storage CDN fallback
-  try {
-    const base = (import.meta.env.VITE_SUPABASE_URL || 'https://wooighmdckuoebsuegzz.supabase.co').replace(/\/$/, '');
-    const pubRes = await fetch(`${base}/storage/v1/object/public/face-photos/settings/trainee_documents_store.json`);
-    if (pubRes.ok) {
-      const parsed = await pubRes.json();
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         return parsed;
       }
     }
@@ -1314,7 +1317,7 @@ export async function fetchEmployeeDocuments(employeeId: string, forceFresh: boo
 
   // 1. Primary path: Service role endpoint /api/documents (bypasses RLS)
   try {
-    const res = await fetch(`/api/documents?employeeId=${encodeURIComponent(employeeId)}${forceFresh ? '&fresh=1' : ''}`);
+    const res = await fetch(`/api/documents?employeeId=${encodeURIComponent(employeeId)}${forceFresh ? '&fresh=1' : ''}`, { headers: await attendanceHeaders() });
     if (res.ok) {
       const data = await res.json();
       if (data && data.success) {
@@ -1413,7 +1416,7 @@ export async function saveDocumentPassStatus(
   try {
     const res = await fetch('/api/documents', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...await attendanceHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify({
         employeeId,
         ...cleanPayload,

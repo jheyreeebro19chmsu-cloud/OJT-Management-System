@@ -1103,7 +1103,7 @@ export function Documents() {
       setUploadingKey(null);
       setSubmitDialog(null);
 
-      toast.success(
+      if (!dialogFiles.some(item => item.file)) toast.success(
         markAsPassed
           ? `${meta?.title || 'Document'} (${count} file${count > 1 ? 's' : ''}) recorded!`
           : `✓ "${meta?.title || 'Document'}" (${count} file${count > 1 ? 's' : ''}) submitted to your Instructor for review!`
@@ -1117,17 +1117,6 @@ export function Documents() {
               return optimisticFiles[idx];
             }
 
-            // Only read small files (< 350KB) as base64 fallback; large PDFs/DOCX use native blob: + Storage HTTP URLs (zero main-thread freeze!)
-            const readDataUrlPromise =
-              item.file.size <= 350 * 1024
-                ? new Promise<string>((resolve) => {
-                    const reader = new FileReader();
-                    reader.onload = (e) => resolve((e.target?.result as string) || '');
-                    reader.onerror = () => resolve('');
-                    reader.readAsDataURL(item.file!);
-                  })
-                : Promise.resolve('');
-
             const prestarted = item.id ? inflightDocUploadsRef.current.get(item.id) : undefined;
             const uploadRemotePromise =
               prestarted ||
@@ -1137,39 +1126,17 @@ export function Documents() {
                   setTimeout(() => reject(new Error('Storage upload timed out')), 30000)
                 ),
               ]).catch((uploadErr) => {
-                console.warn('Document storage upload notice (using local fallback):', uploadErr);
+                console.warn('Private document upload failed:', uploadErr);
                 return '';
               });
 
-            const [dataUrl, storedUrl] = await Promise.all([readDataUrlPromise, uploadRemotePromise]);
+            const storedUrl = await uploadRemotePromise;
             if (item.id) inflightDocUploadsRef.current.delete(item.id);
             const remoteUrl =
               storedUrl && storedUrl.startsWith('http') && !storedUrl.includes('NoSuchKey') ? storedUrl : '';
 
-            try {
-              if (dataUrl) {
-                sessionStorage.setItem(`ojt_doc_base64_${empId}_${docKey}_${idx}`, dataUrl);
-                if (idx === 0) {
-                  sessionStorage.setItem(`ojt_doc_base64_${empId}_${docKey}`, dataUrl);
-                  sessionStorage.setItem(`ojt_doc_base64_${docKey}`, dataUrl);
-                  sessionStorage.setItem(`ojt_doc_data_${docKey}`, dataUrl);
-                  if (meta?.id) sessionStorage.setItem(`ojt_doc_data_${meta.id}`, dataUrl);
-                }
-              }
-              if (remoteUrl && idx === 0) {
-                localStorage.setItem(`ojt_doc_url_${empId}_${docKey}`, remoteUrl);
-              }
-              const bestUrl = remoteUrl || dataUrl;
-              if (bestUrl) {
-                localStorage.setItem(`ojt_doc_base64_${empId}_${docKey}_${idx}`, bestUrl);
-                if (idx === 0) {
-                  localStorage.setItem(`ojt_doc_base64_${empId}_${docKey}`, bestUrl);
-                  localStorage.setItem(`ojt_doc_base64_${docKey}`, bestUrl);
-                }
-              }
-            } catch {}
-
-            const finalUrl = remoteUrl || dataUrl || optimisticFiles[idx].fileUrl || '';
+            if (!remoteUrl) throw new Error('Private upload failed');
+            const finalUrl = remoteUrl;
             return {
               id: optimisticFiles[idx].id,
               name: item.name,
@@ -1192,9 +1159,10 @@ export function Documents() {
             } catch {}
 
             applyDocState(processedFiles, true);
+            toast.success('File uploaded to private storage.');
           })
           .catch((bgErr) => {
-            console.warn('Background document sync notice:', bgErr);
+            toast.error('Private upload failed. Please retry your submission.');
           });
       }
     } catch (err) {
@@ -1667,7 +1635,7 @@ export function Documents() {
 
     setIsSavingEdit(false);
     setEditDocDialog(null);
-    toast.success(`Document "${cleanTitle}" updated successfully!`);
+    if (!hasNewFiles) toast.success(`Document "${cleanTitle}" updated successfully!`);
 
     // 2. Parallel background cloud upload for any newly added files (reuses pre-started upload promises!)
     if (hasNewFiles) {
@@ -1686,17 +1654,8 @@ export function Documents() {
           if (item.id) inflightDocUploadsRef.current.delete(item.id);
 
           const remoteUrl = storedUrl && storedUrl.startsWith('http') ? storedUrl : '';
-          let fallbackDataUrl = '';
-          if (!remoteUrl && item.file.size <= 350 * 1024) {
-            fallbackDataUrl = await new Promise<string>((resolve) => {
-              const reader = new FileReader();
-              reader.onload = (e) => resolve((e.target?.result as string) || '');
-              reader.onerror = () => resolve('');
-              reader.readAsDataURL(item.file!);
-            });
-          }
-
-          const finalUrl = remoteUrl || fallbackDataUrl || optimisticFiles[idx].fileUrl || '';
+          if (!remoteUrl) throw new Error('Private upload failed');
+          const finalUrl = remoteUrl;
           try {
             if (finalUrl) {
               localStorage.setItem(`ojt_doc_base64_${targetEmpId}_${docKey}_${idx}`, finalUrl);
@@ -1729,8 +1688,9 @@ export function Documents() {
           } catch {}
 
           applyEditedState(processedFiles, true);
+          toast.success('File uploaded to private storage.');
         })
-        .catch((err) => console.warn('Background edit document sync notice:', err));
+        .catch(() => toast.error('Private upload failed. Your file was not replaced.'));
     }
   };
 

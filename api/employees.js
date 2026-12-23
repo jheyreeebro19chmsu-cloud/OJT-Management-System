@@ -898,7 +898,7 @@ export default async function handler(req, res) {
         syncStorageAccountsIndex(),
         (async () => {
           try {
-            const { data: docBlob } = await supabase.storage.from('face-photos').download('settings/trainee_documents_store.json');
+            const { data: docBlob } = await supabase.storage.from('dtr-private').download('settings/trainee_documents_store.json');
             if (docBlob) {
               const store = JSON.parse(await docBlob.text()) || {};
               let changed = false;
@@ -910,7 +910,7 @@ export default async function handler(req, res) {
               }
               if (changed) {
                 await supabase.storage
-                  .from('face-photos')
+                  .from('dtr-private')
                   .upload('settings/trainee_documents_store.json', Buffer.from(JSON.stringify(store), 'utf8'), {
                     contentType: 'application/json',
                     cacheControl: '0',

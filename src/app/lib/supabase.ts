@@ -369,3 +369,14 @@ export async function lookupSignedInProfile(signal?: AbortSignal): Promise<Respo
     headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' },
   });
 }
+
+if (typeof window !== 'undefined' && isSupabaseConfigured()) {
+  supabase.auth.onAuthStateChange((_event, session) => {
+    void fetch('/api/documents?action=preview-session', {
+      method: 'POST',
+      headers: session ? { Authorization: 'Bearer ' + session.access_token } : {},
+      credentials: 'same-origin',
+      cache: 'no-store',
+    }).catch(() => {});
+  });
+}

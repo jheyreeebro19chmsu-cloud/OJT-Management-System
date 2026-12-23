@@ -1,5 +1,6 @@
+import { privateFile } from '../utils/privateFiles.js';
 import { enrichRecordWithSlots } from './time-records.js';
-import { attendanceAccess, inScope, readDtrStore, scopedDtr } from '../utils/dtrAccess.js';
+import { attendanceAccess, inScope, readDtrStore, scopedDtr, readPrivateJson, scopedDocuments } from '../utils/dtrAccess.js';
 import { createClient } from '@supabase/supabase-js';
 
 const SUPABASE_URL = process.env.VITE_SUPABASE_URL || 'https://wooighmdckuoebsuegzz.supabase.co';
@@ -274,19 +275,7 @@ async function cleanupDocKeyArtifacts(emp, docKeyToClean, keepUrls = []) {
 async function mirrorTraineeDocsToStore(emp, docs, documentsPassed, documentsStatus) {
   if (!emp || (!emp.id && !emp.employee_id)) return;
   try {
-    let existingMap = {};
-    try {
-      const { data: dlBlob, error: dlErr } = await supabase.storage
-        .from('face-photos')
-        .download('settings/trainee_documents_store.json');
-      if (!dlErr && dlBlob) {
-        const parsed = JSON.parse(await dlBlob.text());
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          existingMap = parsed;
-        }
-      }
-    } catch { }
-
+    const existingMap = await readPrivateJson(supabase, 'trainee_documents_store.json');
     const key = String(emp.id || emp.employee_id);
     const cleanDocs = sanitizeDocuments(docs || {});
     existingMap[key] = {
@@ -300,15 +289,15 @@ async function mirrorTraineeDocsToStore(emp, docs, documentsPassed, documentsSta
       updatedAt: new Date().toISOString(),
     };
 
-    setSettingsCache('trainee_documents_store.json', existingMap, 60000);
     const buf = Buffer.from(JSON.stringify(existingMap), 'utf8');
-    await supabase.storage.from('face-photos').upload('settings/trainee_documents_store.json', buf, {
+    const { error } = await supabase.storage.from('dtr-private').upload('settings/trainee_documents_store.json', buf, {
       contentType: 'application/json',
-      cacheControl: '60',
+      cacheControl: '0',
       upsert: true,
     });
+    if (error) throw error;
   } catch (e) {
-    console.warn('mirrorTraineeDocsToStore notice:', e?.message || e);
+    throw new Error('Cannot save private document index');
   }
 }
 
@@ -340,6 +329,24 @@ export default async function handler(req, res) {
 
   try {
     const query = parseQuery(req);
+    // Generic upload and download helpers must never proxy private stores.
+    const publicBucket = bucket => ['documents', 'face-photos', 'submission-photos', 'task-submissions', 'task-submission', 'employee-photos', 'time-records-photos'].includes(bucket);
+    if (['private-upload', 'private-file', 'preview-session'].includes(query.action)) {
+      const storage = {
+        async download(path) {
+          const { data, error } = await supabase.storage.from('dtr-private').download(path);
+          if (error) return null;
+          return data;
+        },
+        async authorize(path) {
+          const { data, error } = await supabase.storage.from('dtr-private').createSignedUploadUrl(path);
+          if (error) throw new Error('Private upload unavailable');
+          return { path, token: data.token };
+        },
+      };
+      if (!SERVICE_ROLE_KEY && query.action !== 'preview-session') return sendJson(res, 503, { error: 'Private storage unavailable' });
+      return await privateFile(req, res, query, storage, sendJson);
+    }
     if (!SERVICE_ROLE_KEY && (req.method !== 'GET' || query.action !== 'get-dttr')) {
       return sendJson(res, 503, { error: 'Private document storage unavailable' });
     }
@@ -354,7 +361,7 @@ export default async function handler(req, res) {
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
         const access = await attendanceAccess(req);
         const [traineeDocuments, requirements, monitoringReports, evaluations, announcements, dttr, academicSettings] = await Promise.all([
-          readSettingsJsonFast('trainee_documents_store.json', {}, forceFresh),
+          access ? readPrivateJson(supabase, 'trainee_documents_store.json').then(index => scopedDocuments(index, access)) : {},
           readSettingsJsonFast('requirements_store.json', [], forceFresh),
           readSettingsJsonFast('monitoring_reports_store.json', []),
           readSettingsJsonFast('evaluations_store.json', []),
@@ -404,10 +411,12 @@ export default async function handler(req, res) {
         return sendJson(res, 200, Array.isArray(parsed) ? parsed : []);
       }
 
-      // Action: Retrieve all trainee submitted OJT documents (zero-DB public CDN store; supports ?fresh=1 post-mutation)
+      // Return only document metadata visible to this account.
       if (action === 'get-all-trainee-documents') {
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
-        const parsed = await readSettingsJsonFast('trainee_documents_store.json', {}, query.fresh === '1');
+        const access = await attendanceAccess(req);
+        if (!access) return sendJson(res, 401, { error: 'Sign in required' });
+        const parsed = scopedDocuments(await readPrivateJson(supabase, 'trainee_documents_store.json'), access);
         return sendJson(res, 200, parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {});
       }
 
@@ -446,6 +455,7 @@ export default async function handler(req, res) {
           return sendJson(res, 400, { error: 'Missing path parameter' });
         }
         const bucket = query.bucket || 'face-photos';
+        if (!publicBucket(bucket)) return sendJson(res, 403, { error: 'Private bucket' });
         const { data: signData, error: signErr } = await supabase.storage.from(bucket).createSignedUploadUrl(storagePath);
         if (signErr) {
           return sendJson(res, 500, { error: signErr.message });
@@ -483,6 +493,7 @@ export default async function handler(req, res) {
           return sendJson(res, 400, { error: 'Missing path or url parameter' });
         }
 
+        if (!publicBucket(bucket)) return sendJson(res, 403, { error: 'Private bucket' });
         storagePath = storagePath.replace(/^\/+/, '');
 
         const bucketsToTry = [bucket, bucket === 'face-photos' ? 'documents' : 'face-photos', 'submission-photos', 'task-submissions'];
@@ -553,6 +564,7 @@ export default async function handler(req, res) {
         if (!storagePath) {
           return sendJson(res, 400, { error: 'Missing path or url parameter' });
         }
+        if (!publicBucket(bucket)) return sendJson(res, 403, { error: 'Private bucket' });
         storagePath = storagePath.replace(/^\/+/, '');
         const { data: signData, error: signErr } = await supabase.storage.from(bucket).createSignedUrl(storagePath, 3600 * 24);
         if (signErr) {
@@ -566,6 +578,8 @@ export default async function handler(req, res) {
         return sendJson(res, 400, { error: 'Missing employeeId query parameter' });
       }
 
+      const access = await attendanceAccess(req);
+      if (!access?.readable.has(empId)) return sendJson(res, 403, { error: 'Access denied' });
       let empQuery = supabase.from('employees').select('id, employee_id, name, registration_location').limit(1);
       if (isUuid(empId)) {
         empQuery = empQuery.eq('id', empId);
@@ -590,7 +604,7 @@ export default async function handler(req, res) {
 
       // Authoritative sync with trainee_documents_store.json (respects deletions & edits without resurrecting old files!)
       try {
-        const storeMap = await readSettingsJsonFast('trainee_documents_store.json', {}, query.fresh === '1');
+        const storeMap = await readPrivateJson(supabase, 'trainee_documents_store.json');
         const storeEntry =
           (empData?.id && storeMap[empData.id]) ||
           (empData?.employee_id && storeMap[empData.employee_id]) ||
@@ -1252,6 +1266,7 @@ export default async function handler(req, res) {
         }
         const buffer = Buffer.from(rawBase64, 'base64');
         const bucket = body.bucket || 'face-photos';
+        if (!publicBucket(bucket)) return sendJson(res, 403, { error: 'Private bucket' });
         const { data: upData, error: upErr } = await supabase.storage.from(bucket).upload(path, buffer, {
           contentType: mime,
           upsert: true,
@@ -1273,6 +1288,8 @@ export default async function handler(req, res) {
         return sendJson(res, 400, { error: 'Missing employeeId (UUID, student ID, or email)' });
       }
 
+      const documentAccess = await attendanceAccess(req);
+      if (!documentAccess?.writable.has(empIdentifier)) return sendJson(res, 403, { error: 'Upload denied' });
       // 1. Locate employee row
       let empQuery = supabase.from('employees').select('id, employee_id, email, name, registration_location').limit(1);
       if (isUuid(empIdentifier)) {

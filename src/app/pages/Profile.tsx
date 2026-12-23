@@ -349,7 +349,7 @@ export function Profile() {
 
     setDocUploadingKey(null);
     const meta = STANDARD_REQUIRED_DOCS.find((d) => d.key === docKey);
-    toast.success(`✓ "${meta?.title || 'Document'}" updated & submitted to your Instructor for review!`);
+    toast.info('Uploading to private storage…');
 
     // 2. Upload to Supabase Storage in background and persist permanent HTTP URL
     void uploadDocumentToStorage(empId, docKey, file, file.name)
@@ -360,7 +360,9 @@ export function Profile() {
             localStorage.setItem(`ojt_doc_url_${empId}_${docKey}`, remoteUrl);
           } catch { }
         }
-        const finalUrl = remoteUrl || previewUrl;
+        if (!remoteUrl) throw new Error('Private upload failed');
+        const finalUrl = remoteUrl;
+        toast.success('File uploaded to private storage.');
         const finalItem: TraineeDocumentItem = {
           ...optimisticItem,
           dataUrl: finalUrl,
@@ -389,7 +391,7 @@ export function Profile() {
           );
         } catch { }
       })
-      .catch((err) => console.warn('Profile background upload notice:', err));
+      .catch(() => toast.error('Private upload failed. Please retry.'));
   };
 
   const handleProfileFaceSuccess = async (img?: string, descriptor?: number[]) => {
