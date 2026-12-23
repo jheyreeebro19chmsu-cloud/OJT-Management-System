@@ -1,3 +1,4 @@
+import { lookupSignedInProfile } from '../lib/supabase';
 import { sumRenderedHours } from '../utils/ojtAttendanceSummary';
 import { Home, Clock, FileText, User, LogOut, Bell, Menu, X, FileCheck, Check, Award, AlertTriangle, CheckCircle, ChevronRight, Sparkles, Settings, ClipboardCheck, Lock } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -112,10 +113,7 @@ export function EmployeeLayout() {
     let cancelled = false;
     const verifyAccountExists = async () => {
       try {
-        const res = await fetch(
-          `/api/auth-login?action=lookup-oauth-user&email=${encodeURIComponent(email)}&id=${encodeURIComponent(uid)}&_t=${Date.now()}`,
-          { headers: { Accept: 'application/json' }, cache: 'no-store' }
-        );
+        const res = await lookupSignedInProfile();
         if (!res.ok || cancelled) return;
         const data = await res.json().catch(() => null);
         if (cancelled) return;

@@ -10,6 +10,12 @@ const config = {
 };
 
 for (const [name, changes, success] of [
+  ['session-only release is restricted to a specific commit', {
+    SUPABASE_SERVICE_ROLE_KEY: '', VERCEL_GIT_COMMIT_SHA: 'a'.repeat(40), OJT_SESSION_ONLY_COMMIT: 'a'.repeat(40),
+  }, true],
+  ['other releases still require a server credential', {
+    SUPABASE_SERVICE_ROLE_KEY: '', VERCEL_GIT_COMMIT_SHA: 'b'.repeat(40), OJT_SESSION_ONLY_COMMIT: 'a'.repeat(40),
+  }, false],
   ['separate server and client keys', {}, true],
   ['missing production server credential', { SUPABASE_SERVICE_ROLE_KEY: '' }, false],
   ['server credential exposed to Vite', { VITE_EXPOSED: config.SUPABASE_SERVICE_ROLE_KEY }, false],

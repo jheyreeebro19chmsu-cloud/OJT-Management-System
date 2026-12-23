@@ -8,6 +8,7 @@ import {
   decodeSupabaseJwtUser,
   purgeStaleSupabaseAuth,
   lookupAccountInPublicStorageIndex,
+  lookupSignedInProfile,
 } from '../lib/supabase';
 import { preloadRoute } from '../routes';
 import { useApp } from '../store/AppContext';
@@ -321,10 +322,7 @@ export default function OAuthCallback() {
             const cleanEmail = email.trim().toLowerCase();
             const [storageIdxRes, serverLookupRes] = await Promise.allSettled([
               lookupAccountInPublicStorageIndex(cleanEmail, authUser.id),
-              fetch(
-                `/api/auth-login?action=lookup-oauth-user&email=${encodeURIComponent(cleanEmail)}&id=${encodeURIComponent(authUser.id || '')}`,
-                { headers: { Accept: 'application/json' } }
-              ).then((r) => (r.ok ? r.json() : null)),
+              lookupSignedInProfile().then((r) => (r.ok ? r.json() : null)),
             ]);
 
             // Authoritative server DB lookup takes strict priority over cached Storage index / localStorage!

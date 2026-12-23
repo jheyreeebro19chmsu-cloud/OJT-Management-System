@@ -1,10 +1,11 @@
+import { enrichRecordWithSlots } from './time-records.js';
 import { attendanceAccess, inScope, readDtrStore, scopedDtr } from '../utils/dtrAccess.js';
 import { createClient } from '@supabase/supabase-js';
 
 const SUPABASE_URL = process.env.VITE_SUPABASE_URL || 'https://wooighmdckuoebsuegzz.supabase.co';
 const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-const supabase = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
+const supabase = SERVICE_ROLE_KEY && createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
   auth: { autoRefreshToken: false, persistSession: false },
 });
 
@@ -311,6 +312,22 @@ async function mirrorTraineeDocsToStore(emp, docs, documentsPassed, documentsSta
   }
 }
 
+// Only the recent cache is bounded. The app separately pages the full RLS history.
+async function loadDtr(access) {
+  if (SERVICE_ROLE_KEY) {
+    try {
+      return scopedDtr(await readDtrStore(supabase), access);
+    } catch {
+      // Never overwrite a missing or temporarily unreadable private snapshot.
+    }
+  }
+  const { data, error } = await access.client.from('time_records')
+    .select('id,employee_id,date,time_in,time_out,total_hours,status,notes')
+    .order('date', { ascending: false }).order('id').limit(400);
+  if (error) throw new Error('Attendance history unavailable');
+  return { source: 'live', monthlyDttrs: [], timeRecords: data.map(enrichRecordWithSlots) };
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
@@ -323,6 +340,9 @@ export default async function handler(req, res) {
 
   try {
     const query = parseQuery(req);
+    if (!SERVICE_ROLE_KEY && (req.method !== 'GET' || query.action !== 'get-dttr')) {
+      return sendJson(res, 503, { error: 'Private document storage unavailable' });
+    }
 
     // GET: Query documents & document pass status OR generate signed upload URL
     if (req.method === 'GET') {
@@ -339,7 +359,7 @@ export default async function handler(req, res) {
           readSettingsJsonFast('monitoring_reports_store.json', []),
           readSettingsJsonFast('evaluations_store.json', []),
           readSettingsJsonFast('announcements_store.json', [], forceFresh),
-          access ? readDtrStore(supabase).then(store => scopedDtr(store, access)) : null,
+          access ? loadDtr(access) : null,
           readSettingsJsonFast('academic_settings_store.json', null),
         ]);
         return sendJson(res, 200, {
@@ -410,7 +430,7 @@ export default async function handler(req, res) {
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
         const access = await attendanceAccess(req);
         if (!access) return sendJson(res, 401, { error: 'Attendance session required' });
-        return sendJson(res, 200, scopedDtr(await readDtrStore(supabase), access));
+        return sendJson(res, 200, await loadDtr(access));
       }
 
       // Action: Retrieve Announcements Store

@@ -57,12 +57,12 @@ function withTimeout(promise, ms = 7500) {
   ]);
 }
 
-async function resolveToUuid(empId) {
+async function resolveToUuid(empId, client) {
   if (!empId) return null;
   const raw = String(empId).trim();
   if (isUuid(raw)) return raw;
   try {
-    let q = supabase.from('employees').select('id').limit(1);
+    let q = client.from('employees').select('id').limit(1);
     if (raw.includes('@')) {
       q = q.eq('email', raw.toLowerCase());
     } else {
@@ -398,7 +398,7 @@ export default async function handler(req, res) {
 
       let uniqueEmpIds = [];
       if (empIds.length > 0) {
-        const resolvedIds = await Promise.all(empIds.map((raw) => resolveToUuid(raw)));
+        const resolvedIds = await Promise.all(empIds.map((raw) => resolveToUuid(raw, supabase)));
         uniqueEmpIds = Array.from(new Set(resolvedIds.filter((r) => r && isUuid(r))));
         if (uniqueEmpIds.length === 0) {
           // If IDs could not be resolved to any valid UUID, return empty result safely
@@ -489,7 +489,7 @@ export default async function handler(req, res) {
 
       for (const payload of payloads) {
         try {
-          payload.employee_id = await resolveToUuid(payload.employee_id);
+          payload.employee_id = await resolveToUuid(payload.employee_id, supabase);
           if (!payload.employee_id || !isUuid(payload.employee_id)) {
             console.warn('Skipping payload with unresolvable employee_id:', payload);
             continue;
@@ -610,7 +610,7 @@ export default async function handler(req, res) {
       }
 
       if (!savedResults.length) return sendJson(res, 500, { error: 'No punches persisted' });
-      if (savedResults.length > 0) {
+      if (SERVICE_ROLE_KEY && savedResults.length > 0) {
         await mirrorSavedRecordsToDttrStore(savedResults);
       }
 

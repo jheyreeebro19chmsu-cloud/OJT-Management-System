@@ -6,7 +6,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { toast } from 'sonner';
 import { authAPI } from '../services/authApi';
 
-import { supabase, isSupabaseConfigured, lookupAccountInPublicStorageIndex } from '../lib/supabase';
+import { supabase, isSupabaseConfigured, lookupAccountInPublicStorageIndex, lookupSignedInProfile } from '../lib/supabase';
 import * as supabaseService from '../services/supabaseService';
 import { isSecurityApiConfigured, registerFace } from '../services/securityApi';
 import { getAbsoluteUrl } from '../services/config';
@@ -3659,13 +3659,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         try {
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), 6500);
-          const res = await fetch(
-            `/api/auth-login?action=lookup-oauth-user&email=${encodeURIComponent(authEmail)}&id=${encodeURIComponent(authId)}`,
-            {
-              signal: controller.signal,
-              headers: { Accept: 'application/json' },
-            }
-          );
+          const res = await lookupSignedInProfile(controller.signal);
           clearTimeout(timer);
           if (res && res.ok) {
             const apiData = await res.json();

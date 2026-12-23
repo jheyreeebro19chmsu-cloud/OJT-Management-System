@@ -4,7 +4,7 @@ const SUPABASE_URL = process.env.VITE_SUPABASE_URL || 'https://wooighmdckuoebsue
 const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const AUTH_KEY = process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
 
-const supabaseAdmin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
+const supabaseAdmin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY || AUTH_KEY, {
   auth: { autoRefreshToken: false, persistSession: false },
 });
 
@@ -312,6 +312,25 @@ async function findHostByIdentifier(cleanId, lowerId, authUserId = '') {
   return null;
 }
 
+// Resolve only the authenticated account when the server credential is unavailable.
+async function sessionProfile(token, user) {
+  const client = createClient(SUPABASE_URL, AUTH_KEY, {
+    global: { headers: { Authorization: 'Bearer ' + token } },
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+  const lookup = async (table, columns) => {
+    const byId = await client.from(table).select(columns).eq('id', user.id).maybeSingle();
+    if (byId.error) throw new Error('Profile lookup unavailable');
+    if (byId.data || !user.email_confirmed_at || !user.email) return byId.data;
+    const byEmail = await client.from(table).select(columns).eq('email', user.email).maybeSingle();
+    if (byEmail.error) throw new Error('Profile lookup unavailable');
+    return byEmail.data;
+  };
+  const employee = await lookup('employees', EMP_AUTH_COLS);
+  const hostSupervisor = employee ? null : await lookup('host_supervisors', HOST_AUTH_COLS);
+  return { employee, hostSupervisor };
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -340,12 +359,22 @@ export default async function handler(req, res) {
     }
 
     if (query.action === 'lookup-oauth-user') {
-      const cleanEmail = String(query.email || '').trim().toLowerCase();
-      const authId = String(query.id || '').trim();
-      res.setHeader('Cache-Control', 'no-store');
-      if (!cleanEmail && !authId) {
-        return res.status(400).json({ success: false, error: 'Missing email or id' });
+      res.setHeader('Cache-Control', 'private, no-store');
+      const token = /^Bearer (\S+)$/i.exec(req.headers?.authorization || '')?.[1];
+      if (!token) return res.status(401).json({ success: false, error: 'Sign in required' });
+      const { data, error } = await supabaseAdmin.auth.getUser(token);
+      if (error || !data?.user?.id) {
+        return res.status(401).json({ success: false, error: 'Invalid session' });
       }
+      if (!SERVICE_ROLE_KEY) {
+        try {
+          const profile = await sessionProfile(token, data.user);
+          if (profile.employee || profile.hostSupervisor) return res.status(200).json({ success: true, ...profile });
+        } catch {}
+        return res.status(503).json({ success: false, error: 'Profile temporarily unavailable' });
+      }
+      const cleanEmail = String(data.user.email || '').trim().toLowerCase();
+      const authId = data.user.id;
       const matchedEmp = await findEmployeeByIdentifier(cleanEmail, cleanEmail, authId);
       const matchedHost = matchedEmp ? null : await findHostByIdentifier(cleanEmail, cleanEmail, authId);
       return res.status(200).json({
@@ -413,8 +442,8 @@ export default async function handler(req, res) {
       });
     }
 
-    let matchedEmp = await findEmployeeByIdentifier(rawIdentifier, lowerIdentifier);
-    let matchedHost = matchedEmp ? null : await findHostByIdentifier(rawIdentifier, lowerIdentifier);
+    let matchedEmp = !SERVICE_ROLE_KEY && lowerIdentifier.includes('@') ? null : await findEmployeeByIdentifier(rawIdentifier, lowerIdentifier);
+    let matchedHost = matchedEmp || !SERVICE_ROLE_KEY ? null : await findHostByIdentifier(rawIdentifier, lowerIdentifier);
 
     const targetEmail =
       (matchedEmp?.email && String(matchedEmp.email).trim().toLowerCase()) ||
@@ -441,7 +470,7 @@ export default async function handler(req, res) {
 
     if (authError || !authData?.user) {
       // If neither employees nor host_supervisors has this account, inform client to redirect to Sign Up / Registration
-      if (!matchedEmp && !matchedHost) {
+      if (SERVICE_ROLE_KEY && !matchedEmp && !matchedHost) {
         return res.status(403).json({
           success: false,
           code: 'ACCOUNT_NOT_FOUND',
@@ -455,6 +484,13 @@ export default async function handler(req, res) {
       });
     }
 
+    if (!SERVICE_ROLE_KEY) {
+      const profile = await sessionProfile(authData.session.access_token, authData.user);
+      if (!profile.employee && !profile.hostSupervisor) {
+        return res.status(503).json({ success: false, error: 'Profile temporarily unavailable' });
+      }
+      return res.status(200).json({ success: true, ...profile, session: authData.session, authUser: authData.user });
+    }
     const userId = authData.user.id;
 
     // Ensure profile record is loaded by auth user ID or resolved email if initial lookup missed
@@ -466,9 +502,9 @@ export default async function handler(req, res) {
     }
 
     // Block deleted/unregistered accounts from logging in via orphaned auth.users records
-    const isAdminMeta = authData.user?.user_metadata?.role === 'admin';
+    const isAdminMeta = authData.user?.app_metadata?.role === 'admin';
     if (!matchedEmp && !matchedHost && !isAdminMeta) {
-      await supabaseAdmin.auth.admin.deleteUser(userId).catch(() => {});
+      // A missing profile can mean a temporary lookup failure. Never delete an Auth user on login.
       return res.status(403).json({
         success: false,
         code: 'ACCOUNT_NOT_FOUND',

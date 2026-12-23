@@ -106,23 +106,7 @@ const resilientSupabaseFetch: typeof fetch = async (input, init) => {
     return response;
   }
 
-  // If PostgREST or Storage rejects with 401/403 (e.g. PGRST303 JWT expired due to clock skew),
-  // purge stale session and immediately retry with the project anon key.
-  if (
-    (response.status === 401 || response.status === 403) &&
-    supabaseAnonKey &&
-    (urlStr.includes('/rest/v1/') || urlStr.includes('/storage/v1/'))
-  ) {
-    const currentAuth = headers.get('Authorization') || '';
-    if (currentAuth !== `Bearer ${supabaseAnonKey}`) {
-      purgeStaleSupabaseAuth(true);
-      const retryHeaders = new Headers(init?.headers || {});
-      retryHeaders.set('Authorization', `Bearer ${supabaseAnonKey}`);
-      retryHeaders.set('apikey', supabaseAnonKey);
-      return fetch(input, { ...init, headers: retryHeaders });
-    }
-  }
-
+  // A permission denial is not a logout. Supabase Auth owns refresh and expiry.
   return response;
 };
 
@@ -374,3 +358,14 @@ export const supabase = isSupabaseConfigured()
     })
   : createClient('https://placeholder.supabase.co', 'placeholder-key');
 
+
+export async function lookupSignedInProfile(signal?: AbortSignal): Promise<Response> {
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) return new Response(null, { status: 401 });
+  return fetch('/api/auth-login?action=lookup-oauth-user', {
+    signal,
+    cache: 'no-store',
+    headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' },
+  });
+}
