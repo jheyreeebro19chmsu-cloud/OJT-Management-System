@@ -1,3 +1,5 @@
+import { complianceFor } from '../../utils/compliance';
+import { MissingRequirements } from '../../components/MissingRequirements';
 import { sumRenderedHours } from '../../utils/ojtAttendanceSummary';
 import { RequirementGroups, RequirementPhaseSelect } from '../../components/RequirementGroups';
 import { requirementPhase, requirementPhases, type RequirementPhase } from '../../data/requirementPhases';
@@ -26,7 +28,7 @@ import {
 import { downloadDocument, getFileCategory, resolveSafeDocumentViewUrl, dataUrlToBlobUrl, openDocumentInNewTab } from '../../utils/attachmentHelper';
 import { isWithinNegrosOccidental } from '../../utils/geo';
 import { getPaginationWindow } from '../../utils/pagination';
-import { resolveHteLocation, isInvalidHteCompany, hasRealUploadedDocFile } from '../../utils/hteLocation';
+import { resolveHteLocation, isInvalidHteCompany, isTraineeRole, hasRealUploadedDocFile } from '../../utils/hteLocation';
 import { getAcademicYearRequiredHours } from '../../data/ojtConstants';
 type ModalMode = 'view' | 'edit' | 'review' | null;
 
@@ -641,7 +643,9 @@ export function AdminEmployees() {
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const [reviewedDocEmpIds, setReviewedDocEmpIds] = useState<string[]>([]);
-  const [docViewMode, setDocViewMode] = useState<'monitoring' | 'requirements'>('monitoring');
+  const currentEmp = getCurrentEmployee();
+  const canFilterGroups = canFilterAcademics(currentUser?.role, currentEmp?.position || currentUser?.position, currentEmp?.role);
+  const [docViewMode, setDocViewMode] = useState<'gaps' | 'monitoring' | 'requirements'>('monitoring');
   const [docFilterStatus, setDocFilterStatus] = useState<'all' | 'pending' | 'compliant' | 'incomplete'>('all');
   const [docFilterRequirement, setDocFilterRequirement] = useState<string>('all');
   const [docGroup, setDocGroup] = useState(emptyGroup);
@@ -652,10 +656,11 @@ export function AdminEmployees() {
   useEffect(() => {
     if (location.pathname === '/admin/documents' || searchParams.get('tab') === 'documents') {
       setActiveCategoryTab('documents');
+      if (searchParams.get('view') === 'missing' && canFilterGroups) setDocViewMode('gaps');
     } else if (searchParams.get('tab') === 'pending') {
       setActiveCategoryTab('pending');
     }
-  }, [location.pathname, searchParams]);
+  }, [location.pathname, searchParams, canFilterGroups]);
 
   const [cloudTraineeDocsMap, setCloudTraineeDocsMap] = useState<Record<string, any>>({});
   const docMutationVersionRef = React.useRef<Record<string, number>>({});
@@ -754,8 +759,6 @@ export function AdminEmployees() {
     };
   }, [refreshData]);
 
-  const currentEmp = getCurrentEmployee();
-  const canFilterGroups = canFilterAcademics(currentUser?.role, currentEmp?.position || currentUser?.position, currentEmp?.role);
   const isLoggedInInstructor = useMemo(() => {
     let cachedRole = '';
     let cachedPosition = '';
@@ -844,66 +847,7 @@ export function AdminEmployees() {
   }, [enrichedEmployees]);
 
   // All student trainees for document compliance monitoring
-  const allTrainees = useMemo(() => {
-    return enrichedEmployees.filter((emp) => {
-      const pos = (emp.position || '').toLowerCase();
-      const role = ((emp as any).role || '').toLowerCase();
-      return (
-        role !== 'admin' &&
-        role !== 'instructor' &&
-        role !== 'hte' &&
-        pos !== 'administrator' &&
-        !pos.includes('instructor') &&
-        !pos.includes('faculty') &&
-        !pos.includes('hte') &&
-        !pos.includes('host')
-      );
-    });
-  }, [enrichedEmployees]);
-
-  // Document Compliance Statistics (includes standard 10 + custom uploaded documents)
-  const docStats = useMemo(() => {
-    let compliantCount = 0;
-    let pendingCount = 0;
-    let incompleteCount = 0;
-    let totalFilesUploaded = 0;
-
-    allTrainees.forEach((t) => {
-      const docs = t.submittedDocuments || {};
-      const uploadedCount = REQUIRED_TRAINEE_DOC_KEYS.filter((k) => {
-        const item = getTraineeDocItem(docs, k);
-        return Boolean(item?.dataUrl || item?.fileUrl || item?.name);
-      }).length;
-
-      const passedCount = REQUIRED_TRAINEE_DOC_KEYS.filter((k) => {
-        const item = getTraineeDocItem(docs, k);
-        return item?.status === 'passed';
-      }).length;
-      const hasPending = REQUIRED_TRAINEE_DOC_KEYS.some((k) => {
-        const item = getTraineeDocItem(docs, k);
-        const hasF = Boolean(item?.dataUrl || item?.fileUrl || item?.name);
-        return (item?.status === 'pending' || item?.status === 'submitted' || !item?.status) && hasF && item?.status !== 'passed';
-      });
-
-      totalFilesUploaded += uploadedCount;
-
-      if (passedCount === REQUIRED_TRAINEE_DOC_KEYS.length || (t.documentsPassed === true && t.documentsStatus === 'passed')) {
-        compliantCount++;
-      } else if (hasPending || t.documentsStatus === 'submitted') {
-        pendingCount++;
-      } else {
-        incompleteCount++;
-      }
-    });
-
-    return {
-      total: allTrainees.length,
-      compliant: compliantCount,
-      pending: pendingCount,
-      incomplete: incompleteCount,
-      totalFilesUploaded,
-    };
-  }, [allTrainees]);
+  const allTrainees = useMemo(() => enrichedEmployees.filter(isTraineeRole), [enrichedEmployees]);
 
   const availableDocCourses = useMemo(() => {
     const set = new Set<string>();
@@ -913,56 +857,37 @@ export function AdminEmployees() {
     return Array.from(set).sort();
   }, [allTrainees]);
 
+  const complianceRows = useMemo(() => allTrainees.map(emp =>
+    complianceFor(emp, customRequirements, resolveCustomTraineeDoc)
+  ), [allTrainees, customRequirements, cloudTraineeDocsMap]);
+  const complianceByEmployee = useMemo(() =>
+    new Map(complianceRows.map(row => [row.emp, row])), [complianceRows]);
+  const docStats = useMemo(() => ({
+    total: complianceRows.length,
+    compliant: complianceRows.filter(r => r.state === 'compliant').length,
+    incomplete: complianceRows.filter(r => r.state === 'incomplete').length,
+    pending: complianceRows.filter(r => r.state === 'pending').length,
+    totalFilesUploaded: complianceRows.reduce((sum, row) => sum + row.uploadedCount, 0),
+  }), [complianceRows]);
+
   const filteredDocTrainees = useMemo(() => {
-    return allTrainees.filter((t) => {
-      const q = docSearch.trim().toLowerCase();
-      if (q) {
-        const matchName = (t.name || '').toLowerCase().includes(q);
-        const matchId = (t.employeeId || '').toLowerCase().includes(q);
-        const matchCourse = groupLabel(t).toLowerCase().includes(q);
-        const matchCompany = (t.companyName || '').toLowerCase().includes(q);
-        if (!matchName && !matchId && !matchCourse && !matchCompany) return false;
-      }
-
-      if (!matchesGroup(t, docGroup)) {
-        return false;
-      }
-
-      const docs = t.submittedDocuments || {};
-      const passedCount = REQUIRED_TRAINEE_DOC_KEYS.filter((k) => {
-        const item = getTraineeDocItem(docs, k);
-        return item?.status === 'passed';
-      }).length;
-      const hasPending = REQUIRED_TRAINEE_DOC_KEYS.some((k) => {
-        const item = getTraineeDocItem(docs, k);
-        const hasF = Boolean(item?.dataUrl || item?.fileUrl || item?.name);
-        return (item?.status === 'pending' || item?.status === 'submitted' || !item?.status) && hasF && item?.status !== 'passed';
-      });
-      const isCompliant = passedCount === REQUIRED_TRAINEE_DOC_KEYS.length || (t.documentsPassed === true && t.documentsStatus === 'passed');
-
-      if (docFilterStatus === 'compliant' && !isCompliant) return false;
-      if (docFilterStatus === 'pending' && (!hasPending && t.documentsStatus !== 'submitted')) return false;
-      if (docFilterStatus === 'incomplete' && (isCompliant || hasPending)) return false;
-
-      if (docFilterRequirement !== 'all') {
-        const isStandard = REQUIRED_TRAINEE_DOC_KEYS.includes(docFilterRequirement as any);
-        if (isStandard) {
-          const targetDoc = getTraineeDocItem(docs, docFilterRequirement as any);
-          if (!targetDoc?.dataUrl && !targetDoc?.fileUrl && !targetDoc?.name) return false;
-        } else {
-          const customReq = requiredDocuments.find((r) => r.id === docFilterRequirement);
-          if (customReq) {
-            const res = resolveCustomTraineeDoc(t, customReq);
-            if (!res.hasFile) return false;
-          }
-        }
-      }
-
-      return true;
-    });
-  }, [allTrainees, docSearch, docGroup, docFilterStatus, docFilterRequirement]);
+    const tokens = docSearch.toLowerCase().trim().split(/\s+/);
+    return complianceRows.filter(({ emp, state, items }) => {
+      if (!matchesGroup(emp, docGroup) || (docFilterStatus !== 'all' && docFilterStatus !== state)) return false;
+      const text = [emp.name, emp.employeeId, emp.email, emp.department, groupLabel(emp), emp.companyName].join(' ').toLowerCase();
+      if (!tokens.every(token => text.includes(token))) return false;
+      if (docFilterRequirement === 'all') return true;
+      const item = items.find(i => i.id === docFilterRequirement);
+      if (item) return item.status !== 'missing';
+      const optional = customRequirements.find(r => !r.required && r.id === docFilterRequirement);
+      return optional && resolveCustomTraineeDoc(emp, optional).hasFile;
+    }).map(row => row.emp).sort((a, b) => a.name.localeCompare(b.name));
+  }, [complianceRows, customRequirements, docSearch, docGroup, docFilterStatus, docFilterRequirement]);
 
   const totalDocPages = Math.ceil(filteredDocTrainees.length / docMonitoringPerPage) || 1;
+  useEffect(() => {
+    setDocMonitoringPage(page => Math.min(page, totalDocPages));
+  }, [totalDocPages]);
   const paginatedDocTrainees = useMemo(() => {
     const start = (docMonitoringPage - 1) * docMonitoringPerPage;
     return filteredDocTrainees.slice(start, start + docMonitoringPerPage);
@@ -1818,8 +1743,8 @@ export function AdminEmployees() {
 
                     {/* 3. Office / Department Column */}
                     <div className="min-w-0">
-                      <p className="text-xs font-bold text-slate-800 truncate" title={emp.department || 'College of Computer Studies'}>
-                        {emp.department || 'College of Computer Studies'}
+                      <p className="text-xs font-bold text-slate-800 truncate" title={emp.department || 'College not recorded'}>
+                        {emp.department || 'College not recorded'}
                       </p>
                       <p className="text-[11px] text-slate-500 truncate mt-0.5" title={isInstructorGroup ? (emp.campus || 'CHMSU Campus') : isHteGroup ? emp.position : groupLabel(emp)}>
                         {isInstructorGroup ? (emp.campus || 'CHMSU Campus') : isHteGroup ? emp.position : groupLabel(emp)}
@@ -2620,7 +2545,7 @@ export function AdminEmployees() {
               </div>
 
               <div className="flex items-center gap-2.5 flex-wrap self-start md:self-auto">
-                <div className="bg-gray-100 p-1 rounded-2xl flex items-center gap-1 border border-gray-200/60">
+                <div className="bg-gray-100 p-1 rounded-2xl flex flex-wrap items-center gap-1 border border-gray-200/60">
                   <button
                     type="button"
                     onClick={() => setDocViewMode('monitoring')}
@@ -2638,7 +2563,13 @@ export function AdminEmployees() {
                       </span>
                     )}
                   </button>
-
+                  {canFilterGroups && (
+                    <button type="button" onClick={() => setDocViewMode('gaps')}
+                      aria-pressed={docViewMode === 'gaps'}
+                      className="rounded-xl px-3 py-1.5 text-xs font-bold text-rose-800 aria-pressed:bg-white aria-pressed:shadow-sm">
+                      Missing Requirements ({docStats.incomplete})
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setDocViewMode('requirements')}
@@ -2678,7 +2609,9 @@ export function AdminEmployees() {
               </div>
             </div>
 
-            {docViewMode === 'monitoring' ? (
+            {canFilterGroups && docViewMode === 'gaps' ? (
+              <MissingRequirements rows={complianceRows} />
+            ) : docViewMode === 'monitoring' ? (
               /* Trainee Document Submissions Monitoring View */
               <div className="space-y-6">
                 {/* 5 KPI Stat Cards */}
@@ -2753,7 +2686,7 @@ export function AdminEmployees() {
                         <FileCheck size={18} />
                       </div>
                       <div className="min-w-0">
-                        <p className="text-[11px] font-semibold text-gray-500">Uploaded Files</p>
+                        <p className="text-[11px] font-semibold text-gray-500">Required items uploaded</p>
                         <p className="text-xl font-bold text-violet-800 mt-0.5">{docStats.totalFilesUploaded}</p>
                       </div>
                     </div>
@@ -2767,7 +2700,7 @@ export function AdminEmployees() {
                       <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
                       <input
                         type="text"
-                        placeholder="Search student by name, student ID, course, or host company..."
+                        placeholder="Search student by name, student ID, college, course, section or HTE..."
                         value={docSearch}
                         onChange={(e) => {
                           setDocSearch(e.target.value);
@@ -2821,7 +2754,7 @@ export function AdminEmployees() {
                         className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold text-gray-700 focus:outline-none focus:ring-2 focus:ring-violet-500/20 max-w-[200px]"
                       >
                         <option value="all">
-                          All Requirements ({REQUIRED_TRAINEE_DOCUMENTS.length + customRequirements.length})
+                          Filter by upload ({REQUIRED_TRAINEE_DOCUMENTS.length + customRequirements.length})
                         </option>
                         {REQUIRED_TRAINEE_DOCUMENTS.map((req) => (
                           <option key={req.key} value={req.key}>
@@ -2887,20 +2820,9 @@ export function AdminEmployees() {
                       <tbody className="divide-y divide-gray-100 text-xs">
                         {paginatedDocTrainees.map((trainee) => {
                           const docs = trainee.submittedDocuments || {};
-                          const uploadedCount = REQUIRED_TRAINEE_DOC_KEYS.filter((k) => {
-                            const item = getTraineeDocItem(docs, k);
-                            return Boolean(item?.dataUrl || item?.fileUrl || item?.name);
-                          }).length;
-                          const passedCount = REQUIRED_TRAINEE_DOC_KEYS.filter((k) => {
-                            const item = getTraineeDocItem(docs, k);
-                            return item?.status === 'passed';
-                          }).length;
-                          const hasPending = REQUIRED_TRAINEE_DOC_KEYS.some((k) => {
-                            const item = getTraineeDocItem(docs, k);
-                            const hasF = Boolean(item?.dataUrl || item?.fileUrl || item?.name);
-                            return (item?.status === 'pending' || item?.status === 'submitted' || !item?.status) && hasF && item?.status !== 'passed';
-                          });
-                          const isCompliant = passedCount === REQUIRED_TRAINEE_DOC_KEYS.length || (trainee.documentsPassed === true && trainee.documentsStatus === 'passed');
+                          const { passedCount, uploadedCount, items, state } = complianceByEmployee.get(trainee)!;
+                          const isCompliant = state === 'compliant';
+                          const hasPending = state === 'pending';
                           const photoUrl = getPhotoUrl(trainee.photo);
 
                           return (
@@ -2940,8 +2862,8 @@ export function AdminEmployees() {
 
                               {/* Office / Department Column */}
                               <td className="px-4 py-4 min-w-[160px]">
-                                <p className="font-bold text-slate-800 text-xs truncate max-w-[160px]" title={trainee.department || 'College of Computer Studies'}>
-                                  {trainee.department || 'College of Computer Studies'}
+                                <p className="font-bold text-slate-800 text-xs truncate max-w-[160px]" title={trainee.department || 'College not recorded'}>
+                                  {trainee.department || 'College not recorded'}
                                 </p>
                                 <p className="text-[11px] text-slate-500 truncate max-w-[160px] mt-0.5" title={groupLabel(trainee)}>
                                   {groupLabel(trainee)}
@@ -2961,7 +2883,7 @@ export function AdminEmployees() {
                               <td className="px-4 py-4 min-w-[160px]">
                                 <div className="space-y-1.5">
                                   <div className="flex items-center justify-between text-[11px]">
-                                    <span className="font-bold text-gray-700">{passedCount}/10 Passed</span>
+                                    <span className="font-bold text-gray-700">{passedCount}/{items.length} Passed</span>
                                     <span className="text-gray-500 font-mono text-[10px]">{uploadedCount} uploaded</span>
                                   </div>
                                   <div className="w-full bg-gray-100 rounded-full h-2 overflow-hidden border border-gray-200/60">
@@ -2973,7 +2895,7 @@ export function AdminEmployees() {
                                           ? 'bg-amber-500'
                                           : 'bg-blue-500'
                                       }`}
-                                      style={{ width: `${Math.min(100, Math.round((passedCount / 10) * 100))}%` }}
+                                      style={{ width: `${Math.min(100, Math.round((passedCount / items.length) * 100))}%` }}
                                     />
                                   </div>
                                 </div>
@@ -3012,8 +2934,8 @@ export function AdminEmployees() {
                                   {REQUIRED_TRAINEE_DOCUMENTS.map((req) => {
                                     const doc = getTraineeDocItem(docs, req.key);
                                     const resolvedFiles = resolveTraineeDocFiles(trainee.id, req.key, doc);
-                                    const isDocPassed = doc?.status === 'passed';
-                                    const hasFile = Boolean(doc?.dataUrl || doc?.fileUrl || doc?.name || resolvedFiles.length > 0);
+                                    const isDocPassed = hasRealUploadedDocFile(doc) && doc?.status === 'passed';
+                                    const hasFile = hasRealUploadedDocFile(doc) || resolvedFiles.length > 0;
                                     const isPendingDoc = hasFile && !isDocPassed;
 
                                     if (isDocPassed) {
@@ -3790,7 +3712,7 @@ export function AdminEmployees() {
                                 { label: 'Email', val: selectedEmp.email },
                                 { label: 'Contact Phone', val: resolveEmpPhone(selectedEmp) || 'Not specified' },
                                 { label: 'Faculty ID', val: selectedEmp.employeeId },
-                                { label: 'Department', val: selectedEmp.department || 'College of Computer Studies' },
+                                { label: 'Department', val: selectedEmp.department || 'College not recorded' },
                                 { label: 'School', val: selectedEmp.schoolName || 'Carlos Hilado Memorial State University' },
                                 { label: 'Campus', val: selectedEmp.campus || 'Talisay (Main Campus)' },
                                 { label: 'Position', val: selectedEmp.position || 'OJT Instructor' },
@@ -4330,7 +4252,7 @@ export function AdminEmployees() {
                                 <>
                                   <p><span className="font-semibold text-blue-900">Campus Station:</span> {selectedEmp.campus || 'CHMSU Talisay (Main Campus)'}</p>
                                   <p><span className="font-semibold text-blue-900">Station Geofence Address:</span> {getCampusLocation(selectedEmp.campus).address}</p>
-                                  <p><span className="font-semibold text-blue-900">Department / Office:</span> {selectedEmp.department || 'College of Computer Studies'}</p>
+                                  <p><span className="font-semibold text-blue-900">Department / Office:</span> {selectedEmp.department || 'College not recorded'}</p>
                                 </>
                               ) : (
                                 <>

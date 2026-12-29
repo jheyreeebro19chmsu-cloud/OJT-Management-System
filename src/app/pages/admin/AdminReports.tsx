@@ -1,3 +1,9 @@
+import { Link } from 'react-router-dom';
+import { AcademicFilters } from '../../components/AcademicFilters';
+import { isTraineeRole } from '../../utils/hteLocation';
+import { canFilterAcademics, emptyGroup, groupLabel, matchesGroup } from '../../utils/academicGroups';
+import { attendanceRows } from '../../utils/reportRecords';
+import { downloadReport } from '../../utils/reportCsv';
 import { consolidateTraineeAttendance, sumRenderedHours } from '../../utils/ojtAttendanceSummary';
 import {
   BarChart2,
@@ -199,7 +205,10 @@ function TraineeAvatar({
 }
 
 export function AdminReports() {
-  const { employees, timeRecords, monthlyDttrs, evaluations, settings, currentUser, refreshData } = useApp();
+  const { employees, timeRecords, monthlyDttrs, evaluations, settings, currentUser, refreshData, getCurrentEmployee } = useApp();
+  const currentEmp = getCurrentEmployee();
+  const canFilterGroups = canFilterAcademics(currentUser?.role, currentEmp?.position || currentUser?.position, currentEmp?.role);
+  const [reportGroup, setReportGroup] = useState(emptyGroup);
 
   useEffect(() => {
     refreshData?.({ force: true } as any)?.catch?.(() => {});
@@ -304,56 +313,19 @@ export function AdminReports() {
     return opts;
   }, []);
 
-  // Trainee role filter helper: strictly exclude Instructors and HTEs
-  const isTrainee = (emp: any): boolean => {
-    if (!emp) return false;
-    const pos = (emp.position || '').toLowerCase();
-    const empId = (emp.employeeId || '').toLowerCase();
-    const role = (emp.role || '').toLowerCase();
-    if (
-      role === 'instructor' ||
-      role === 'admin' ||
-      pos.includes('instructor') ||
-      pos.includes('admin') ||
-      pos.includes('faculty') ||
-      empId.startsWith('adm-') ||
-      empId.startsWith('instr-')
-    ) {
-      return false;
-    }
-    if (
-      role === 'hte' ||
-      role === 'host' ||
-      pos.includes('hte') ||
-      pos.includes('host training') ||
-      pos.includes('supervisor') ||
-      empId.startsWith('hte-')
-    ) {
-      return false;
-    }
-    return true;
-  };
+  const reportStudents = useMemo(() => employees.filter(e => e.active && isTraineeRole(e))
+    .sort((a, b) => a.name.localeCompare(b.name)), [employees]);
 
   const traineeEmployees = useMemo(() => {
     const defaultAY = settings?.academicYears?.[0] || '2025-2026';
     const activeAY = settings?.activeAcademicYear || '2026-2027';
-    return employees.filter((e) => {
-      if (!e.active || !isTrainee(e)) return false;
+    return reportStudents.filter((e) => {
+      if (canFilterGroups && !matchesGroup(e, reportGroup)) return false;
       if (selectedAcademicYear === 'all') return true;
       const empAY = e.academicYear || activeAY || defaultAY;
       return empAY === selectedAcademicYear;
     });
-  }, [employees, selectedAcademicYear, settings?.academicYears, settings?.activeAcademicYear]);
-
-  const traineeIds = useMemo(() => {
-    const set = new Set<string>();
-    traineeEmployees.forEach((e) => {
-      if (e.id) set.add(e.id);
-      if (e.employeeId) set.add(e.employeeId);
-      if (e.email) set.add(e.email.toLowerCase());
-    });
-    return set;
-  }, [traineeEmployees]);
+  }, [reportStudents, reportGroup, canFilterGroups, selectedAcademicYear, settings?.academicYears, settings?.activeAcademicYear]);
 
   const searchedTraineeEmployees = useMemo(() => {
     const trimmed = reportTraineeSearch.trim().toLowerCase();
@@ -363,6 +335,7 @@ export function AdminReports() {
       const haystack = [
         emp.name,
         emp.employeeId,
+        emp.section,
         emp.email,
         emp.course,
         emp.department,
@@ -419,6 +392,8 @@ export function AdminReports() {
   const filteredRecords = useMemo(() => attendanceByTrainee
     .flatMap(({ monthRecs, disapproved }) => [...monthRecs, ...disapproved])
     .sort((a, b) => b.date.localeCompare(a.date)), [attendanceByTrainee]);
+  const { countedRecords, displayedDetailedRecords } = useMemo(() =>
+    attendanceRows(filteredRecords, selectedApprovalStatus), [filteredRecords, selectedApprovalStatus]);
 
   // Daily chart data for attendance
   const dailyData = useMemo(() => {
@@ -433,7 +408,7 @@ export function AdminReports() {
     return Array.from({ length: daysInMonth }, (_, i) => {
       const day = i + 1;
       const dateStr = `${monthKey}-${String(day).padStart(2, '0')}`;
-      const recs = filteredRecords.filter((r) => r.date === dateStr);
+      const recs = countedRecords.filter((r) => r.date === dateStr);
       const totalHrs = sumRenderedHours(recs);
       return {
         day: String(day),
@@ -442,7 +417,7 @@ export function AdminReports() {
         late: recs.filter((r) => r.status === 'late').length,
       };
     });
-  }, [filteredRecords, selectedMonth]);
+  }, [countedRecords, selectedMonth]);
 
   // Per-employee attendance summary with accurate record matching and lifetime/monthly breakdown
   const employeeSummary = useMemo(() => {
@@ -490,6 +465,7 @@ export function AdminReports() {
         (emp.employeeId || '').toLowerCase().includes(q) ||
         (emp.email || '').toLowerCase().includes(q) ||
         (emp.course || '').toLowerCase().includes(q) ||
+        (emp.section || '').toLowerCase().includes(q) ||
         (emp.department || '').toLowerCase().includes(q) ||
         (emp.companyName || '').toLowerCase().includes(q)
       );
@@ -517,10 +493,10 @@ export function AdminReports() {
     }
   }, [traineePage, totalTraineePages]);
 
-  const totalHours = sumRenderedHours(filteredRecords);
-  const presentCount = filteredRecords.filter((r) => r.status === 'present' || r.status === 'overtime').length;
-  const lateCount = filteredRecords.filter((r) => r.status === 'late').length;
-  const avgHoursPerDay = filteredRecords.length > 0 ? totalHours / filteredRecords.length : 0;
+  const totalHours = sumRenderedHours(countedRecords);
+  const presentCount = countedRecords.filter((r) => r.status === 'present' || r.status === 'overtime').length;
+  const lateCount = countedRecords.filter((r) => r.status === 'late').length;
+  const avgHoursPerDay = countedRecords.length > 0 ? totalHours / countedRecords.length : 0;
 
   // Approval counts & filtered detailed records
   const approvedCount = useMemo(() => {
@@ -535,21 +511,9 @@ export function AdminReports() {
     return filteredRecords.filter((r) => !r.approvalStatus || r.approvalStatus === 'pending').length;
   }, [filteredRecords]);
 
-  const displayedDetailedRecords = useMemo(() => {
-    let list = filteredRecords;
-    if (selectedApprovalStatus === 'pending') {
-      list = list.filter((r) => !r.approvalStatus || r.approvalStatus === 'pending');
-    } else if (selectedApprovalStatus === 'approved') {
-      list = list.filter((r) => r.approvalStatus === 'approved');
-    } else if (selectedApprovalStatus === 'disapproved') {
-      list = list.filter((r) => r.approvalStatus === 'disapproved');
-    }
-    return list.slice().sort((a, b) => b.date.localeCompare(a.date));
-  }, [filteredRecords, selectedApprovalStatus]);
-
   useEffect(() => {
     setDetailedPage(1);
-  }, [selectedAcademicYear, selectedMonth, selectedEmpId, selectedApprovalStatus, reportTraineeSearch, detailedPerPage]);
+  }, [reportGroup, selectedAcademicYear, selectedMonth, selectedEmpId, selectedApprovalStatus, reportTraineeSearch, detailedPerPage]);
 
   const totalDetailedPages = Math.max(1, Math.ceil(displayedDetailedRecords.length / detailedPerPage));
   const safeDetailedPage = Math.min(detailedPage, totalDetailedPages);
@@ -581,12 +545,13 @@ export function AdminReports() {
   const evaluationByEmpKey = useMemo(() => {
     const map = new Map<string, Evaluation>();
     evaluations.forEach((ev) => {
+      if (selectedAcademicYear !== 'all' && ev.academicYear && ev.academicYear !== selectedAcademicYear) return;
       if (ev.employeeId && !map.has(ev.employeeId)) {
         map.set(ev.employeeId, ev);
       }
     });
     return map;
-  }, [evaluations]);
+  }, [evaluations, selectedAcademicYear]);
 
   const evaluatedTraineesList = useMemo(() => {
     const list = traineeEmployees.map((emp) => {
@@ -597,15 +562,7 @@ export function AdminReports() {
       return { emp, evaluation, metrics };
     });
 
-    return list.filter(({ emp, evaluation, metrics }) => {
-      // Academic year filter
-      if (selectedAcademicYear !== 'all') {
-        const matchYear =
-          emp.academicYear === selectedAcademicYear ||
-          evaluation?.academicYear === selectedAcademicYear;
-        if (!matchYear) return false;
-      }
-
+    return list.filter(({ emp, metrics }) => {
       // Company filter
       if (evalCompanyFilter !== 'all') {
         if ((emp.companyName || 'N/A') !== evalCompanyFilter) return false;
@@ -626,7 +583,7 @@ export function AdminReports() {
         const nameMatch = emp.name.toLowerCase().includes(q);
         const idMatch = (emp.employeeId || '').toLowerCase().includes(q);
         const compMatch = (emp.companyName || '').toLowerCase().includes(q);
-        if (!nameMatch && !idMatch && compMatch === false) return false;
+        if (!nameMatch && !idMatch && !compMatch && ![emp.department, emp.course, emp.section].some(v => v?.toLowerCase().includes(q))) return false;
       }
 
       return true;
@@ -635,7 +592,7 @@ export function AdminReports() {
 
   useEffect(() => {
     setEvalReportPage(1);
-  }, [selectedAcademicYear, evalCompanyFilter, evalGradeFilter, evalSearch, evalReportPerPage]);
+  }, [reportGroup, selectedAcademicYear, evalCompanyFilter, evalGradeFilter, evalSearch, evalReportPerPage]);
 
   const totalEvalReportPages = Math.max(1, Math.ceil(evaluatedTraineesList.length / evalReportPerPage));
   const safeEvalReportPage = Math.min(evalReportPage, totalEvalReportPages);
@@ -653,19 +610,12 @@ export function AdminReports() {
   }, [traineeEmployees]);
 
   // Evaluation summary statistics
-  const totalTraineesCount = traineeEmployees.length;
+  const totalTraineesCount = evaluatedTraineesList.length;
 
-  const allTraineeEvals = useMemo(() => {
-    return traineeEmployees.map((emp) => {
-      const ev = evaluations.find((e) => e.employeeId === emp.id || e.employeeId === emp.employeeId);
-      return { emp, ev, metrics: getEvaluationMetrics(ev) };
-    });
-  }, [traineeEmployees, evaluations]);
-
-  const evaluatedCount = allTraineeEvals.filter((item) => item.metrics.isRated).length;
+  const evaluatedCount = evaluatedTraineesList.filter((item) => item.metrics.isRated).length;
   const evaluatedPercent = totalTraineesCount > 0 ? Math.round((evaluatedCount / totalTraineesCount) * 100) : 0;
 
-  const validScores = allTraineeEvals
+  const validScores = evaluatedTraineesList
     .filter((item) => item.metrics.isRated)
     .map((item) => item.metrics.scorePercent);
   const avgEvaluationScore =
@@ -673,8 +623,8 @@ export function AdminReports() {
       ? (validScores.reduce((a, b) => a + b, 0) / validScores.length).toFixed(1)
       : '0.0';
 
-  const reviewedByInstructorCount = evaluations.filter(
-    (e) => traineeIds.has(e.employeeId) && e.status === 'reviewed_by_instructor'
+  const reviewedByInstructorCount = evaluatedTraineesList.filter(
+    ({ evaluation }) => evaluation?.status === 'reviewed_by_instructor'
   ).length;
 
   const gradeCounts = useMemo(() => {
@@ -686,7 +636,7 @@ export function AdminReports() {
       'Needs Improvement': 0,
       Pending: 0,
     };
-    allTraineeEvals.forEach((item) => {
+    evaluatedTraineesList.forEach((item) => {
       if (item.metrics.isRated && counts[item.metrics.grade as keyof typeof counts] !== undefined) {
         counts[item.metrics.grade as keyof typeof counts]++;
       } else {
@@ -694,16 +644,17 @@ export function AdminReports() {
       }
     });
     return counts;
-  }, [allTraineeEvals]);
+  }, [evaluatedTraineesList]);
 
   // Attendance CSV Export
   const exportAttendanceCsv = () => {
-    const headers = ['Date', 'Trainee', 'Time In', 'Time Out', 'Hours', 'Status', 'Face Verified', 'Geofenced', 'Approval status'];
-    const rows = filteredRecords.map((record) => {
-      const employee = employees.find((e) => e.id === record.employeeId);
+    const headers = ['Date', 'Trainee', 'Student ID', 'College', 'Course', 'Section', 'HTE', 'Time In', 'Time Out', 'Hours', 'Status', 'Face Verified', 'Geofenced', 'Approval status'];
+    const rows = (activeTab === 'analytics' ? countedRecords : displayedDetailedRecords).map((record) => {
+      const employee = employeeLookupMap.get(record.employeeId) || employeeLookupMap.get(record.employeeId?.toLowerCase());
       return [
         record.date,
         employee?.name || 'Unknown',
+        employee?.employeeId, employee?.department, employee?.course, employee?.section, employee?.companyName,
         record.timeIn || '',
         record.timeOut || '',
         record.totalHours?.toFixed(2) || '0.00',
@@ -713,23 +664,14 @@ export function AdminReports() {
         record.approvalStatus || 'pending',
       ];
     });
-    const csv = [headers, ...rows]
-      .map((row) => row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(','))
-      .join('\n');
-    const url = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `attendance-report-${selectedMonth}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
+    downloadReport(`attendance-report-${selectedMonth}.csv`, [headers, ...rows]);
   };
 
   // Evaluation CSV Export
   const exportEvaluationCsv = () => {
     const headers = [
       'Trainee Name',
-      'Student ID',
-      'Course',
+      'Student ID', 'College', 'Course', 'Section',
       'Host Training Establishment (HTE)',
       'HTE Supervisor / Evaluator',
       'Evaluation Date',
@@ -751,7 +693,7 @@ export function AdminReports() {
       return [
         emp.name,
         emp.employeeId || '',
-        emp.course || 'BSIS',
+        emp.department, emp.course, emp.section,
         emp.companyName || 'N/A',
         evaluation?.evaluatorName || emp.supervisorName || 'Pending',
         evaluation?.date || evaluation?.evaluatedAt || 'N/A',
@@ -774,15 +716,7 @@ export function AdminReports() {
       ];
     });
 
-    const csv = [headers, ...rows]
-      .map((row) => row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(','))
-      .join('\n');
-    const url = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `hte-evaluation-report-AY${selectedAcademicYear}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
+    downloadReport(`hte-evaluation-report-AY${selectedAcademicYear}.csv`, [headers, ...rows]);
   };
 
   const renderReportTraineeSearchBar = () => (
@@ -819,7 +753,7 @@ export function AdminReports() {
             {activeTab === 'evaluation' ? 'Official OJT Performance Evaluation Report' : 'Official OJT Trainee Attendance Report'}
           </h2>
           <p className="text-xs text-gray-500 mt-0.5">
-            Academic Year: {selectedAcademicYear === 'all' ? (settings?.activeAcademicYear || '2026-2027') : selectedAcademicYear} • Date Generated: {new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}
+            Academic Year: {selectedAcademicYear === 'all' ? 'All years' : selectedAcademicYear} • Date Generated: {new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}
           </p>
         </div>
       )}
@@ -902,6 +836,11 @@ export function AdminReports() {
             </button>
           </div>
 
+          {canFilterGroups && (
+            <Link to="/admin/documents?view=missing" className="rounded-xl px-3 py-2 text-xs font-bold text-rose-800 bg-rose-50">
+              Missing Requirements
+            </Link>
+          )}
           <button
             onClick={() => window.print()}
             className="flex items-center gap-1.5 px-3.5 py-2 bg-gray-900 text-white rounded-xl text-xs font-bold hover:bg-black transition-colors shadow-sm"
@@ -909,15 +848,28 @@ export function AdminReports() {
             <Printer size={14} />
             Print
           </button>
-          <button
-            onClick={activeTab === 'evaluation' ? exportEvaluationCsv : exportAttendanceCsv}
-            className="flex items-center gap-1.5 px-3.5 py-2 border border-gray-200 bg-white text-gray-700 rounded-xl text-xs font-bold hover:bg-gray-50 transition-colors shadow-sm"
-          >
-            <Download size={14} />
-            Export CSV
-          </button>
+          {activeTab !== 'monthly_dttr' && (
+            <button
+              onClick={activeTab === 'evaluation' ? exportEvaluationCsv : exportAttendanceCsv}
+              className="flex items-center gap-1.5 px-3.5 py-2 border border-gray-200 bg-white text-gray-700 rounded-xl text-xs font-bold hover:bg-gray-50 transition-colors shadow-sm"
+            >
+              <Download size={14} />
+              Export CSV
+            </button>
+          )}
         </div>
       </div>
+
+      {canFilterGroups && activeTab !== 'monthly_dttr' && (
+        <div className="rounded-2xl bg-white border border-slate-200 p-4 print:hidden">
+          <AcademicFilters rows={reportStudents} value={reportGroup} onChange={next => {
+            setReportGroup(next);
+            setSelectedEmpId('all');
+            setEvalCompanyFilter('all');
+            setTraineePage(1);
+          }} />
+        </div>
+      )}
 
       {/* ========================================================= */}
       {/* ADVANCED COHORT ANALYTICS & INTELLIGENCE VIEW               */}
@@ -934,7 +886,7 @@ export function AdminReports() {
                   <span className="text-xs font-semibold text-slate-500">AY:</span>
                   <select
                     value={selectedAcademicYear}
-                    onChange={(e) => setSelectedAcademicYear(e.target.value)}
+                    onChange={(e) => { setSelectedAcademicYear(e.target.value); setSelectedEmpId('all'); setEvalCompanyFilter('all'); }}
                     className="text-xs font-bold text-blue-700 bg-transparent focus:outline-none"
                   >
                     <option value="all">All Academic Years</option>
@@ -983,14 +935,14 @@ export function AdminReports() {
               </div>
 
               <div className="text-xs text-slate-500 font-medium">
-                Analyzing <strong className="text-slate-800">{filteredRecords.length}</strong> attendance records
+                Analyzing <strong className="text-slate-800">{countedRecords.length}</strong> attendance records
               </div>
             </div>
           </div>
 
           {/* Full Advanced Analytics Suite */}
           <AdvancedAnalyticsDashboard
-            records={filteredRecords}
+            records={countedRecords}
             allRecords={timeRecords}
             trainees={activeScopeTrainees}
             selectedMonth={selectedMonth}
@@ -1034,7 +986,7 @@ export function AdminReports() {
                 <span className="font-semibold text-gray-500">AY:</span>
                 <select
                   value={selectedAcademicYear}
-                  onChange={(e) => setSelectedAcademicYear(e.target.value)}
+                  onChange={(e) => { setSelectedAcademicYear(e.target.value); setSelectedEmpId('all'); setEvalCompanyFilter('all'); }}
                   className="text-xs font-bold text-blue-700 bg-transparent focus:outline-none"
                 >
                   <option value="all">All Years</option>
@@ -1249,11 +1201,11 @@ export function AdminReports() {
 
                           {/* Office / Department */}
                           <td className="py-3 px-3">
-                            <p className="font-semibold text-gray-800 truncate max-w-[150px]" title={emp.department || 'College of Computer Studies'}>
-                              {emp.department || 'College of Computer Studies'}
+                            <p className="font-semibold text-gray-800 truncate max-w-[150px]" title={emp.department || 'College not recorded'}>
+                              {emp.department || 'College not recorded'}
                             </p>
-                            <p className="text-[10px] text-gray-500 truncate max-w-[150px]" title={emp.course || 'BS Information Systems'}>
-                              {emp.course || 'BS Information Systems'}
+                            <p className="text-[10px] text-gray-500 truncate max-w-[150px]" title={groupLabel(emp)}>
+                              {groupLabel(emp)}
                             </p>
                           </td>
 
@@ -1449,7 +1401,7 @@ export function AdminReports() {
                 <span className="text-xs font-semibold text-gray-500">AY:</span>
                 <select
                   value={selectedAcademicYear}
-                  onChange={(e) => setSelectedAcademicYear(e.target.value)}
+                  onChange={(e) => { setSelectedAcademicYear(e.target.value); setSelectedEmpId('all'); setEvalCompanyFilter('all'); }}
                   className="text-sm font-semibold text-blue-700 bg-transparent focus:outline-none"
                 >
                   <option value="all">All Academic Years</option>
@@ -1548,7 +1500,7 @@ export function AdminReports() {
 
             <div className="bg-white p-3.5 sm:p-5 rounded-2xl shadow-sm border border-gray-100">
               <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-medium text-gray-500">Approval status Status</span>
+                <span className="text-xs font-medium text-gray-500">Approval status (detailed records)</span>
                 <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
                   <CheckCircle size={16} />
                 </div>
@@ -1568,7 +1520,7 @@ export function AdminReports() {
 
           {/* Advanced OJT Cohort Analytics Suite */}
           <AdvancedAnalyticsDashboard
-            records={filteredRecords}
+            records={countedRecords}
             allRecords={timeRecords}
             trainees={activeScopeTrainees}
             selectedMonth={selectedMonth}
@@ -1771,11 +1723,11 @@ export function AdminReports() {
 
                         {/* 3. Office / Department Column */}
                         <td className="py-3.5 px-4 border-r border-slate-150">
-                          <p className="font-bold text-slate-800 text-xs truncate max-w-[170px]" title={emp.department || 'College of Computer Studies'}>
-                            {emp.department || 'College of Computer Studies'}
+                          <p className="font-bold text-slate-800 text-xs truncate max-w-[170px]" title={emp.department || 'College not recorded'}>
+                            {emp.department || 'College not recorded'}
                           </p>
-                          <p className="text-[11px] text-slate-600 mt-0.5 truncate max-w-[170px]" title={emp.course || 'BS Information Systems'}>
-                            {emp.course || 'BS Information Systems'}
+                          <p className="text-[11px] text-slate-600 mt-0.5 truncate max-w-[170px]" title={groupLabel(emp)}>
+                            {groupLabel(emp)}
                           </p>
                         </td>
 
@@ -2407,13 +2359,13 @@ export function AdminReports() {
                           <div>
                             <span className="text-slate-400 font-semibold block">School & Course:</span>
                             <span className="font-medium text-slate-700">
-                              {trainee?.schoolName || 'Carlos Hilado Memorial State University'} ({trainee?.course || 'BS Information Systems'})
+                              {trainee?.schoolName || 'Carlos Hilado Memorial State University'} ({trainee ? groupLabel(trainee) : 'Unspecified'})
                             </span>
                           </div>
                           <div>
                             <span className="text-slate-400 font-semibold block">Campus & Department:</span>
                             <span className="font-medium text-slate-700">
-                              {trainee?.campus || 'Talisay Campus'} • {trainee?.department || 'College of Computer Studies'}
+                              {trainee?.campus || 'Talisay Campus'} • {trainee?.department || 'College not recorded'}
                             </span>
                           </div>
                           <div>
@@ -2702,11 +2654,11 @@ export function AdminReports() {
                 <div className="grid grid-cols-2 gap-3 text-xs bg-slate-50 p-4 rounded-2xl border border-slate-100">
                   <div>
                     <span className="text-gray-400 font-medium">Department / College:</span>
-                    <p className="font-bold text-gray-800">{selectedTraineeModal.emp.department || 'College of Computer Studies'}</p>
+                    <p className="font-bold text-gray-800">{selectedTraineeModal.emp.department || 'College not recorded'}</p>
                   </div>
                   <div>
                     <span className="text-gray-400 font-medium">Degree Program / Course:</span>
-                    <p className="font-bold text-gray-800">{selectedTraineeModal.emp.course || 'BS Information Systems'}</p>
+                    <p className="font-bold text-gray-800">{groupLabel(selectedTraineeModal.emp)}</p>
                   </div>
                   <div className="col-span-2 pt-1 border-t border-slate-200/60 flex items-center justify-between">
                     <div>
