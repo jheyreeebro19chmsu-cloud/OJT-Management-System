@@ -126,9 +126,9 @@ export function AdminEmployees() {
   const [addressValue, setAddressValue] = useState('');
   const [editingPhone, setEditingPhone] = useState(false);
   const [phoneValue, setPhoneValue] = useState('');
-  const [docPhase, setDocPhase] = useState<RequirementPhase>('pre');
+  const [docPhase, setDocPhase] = useState<RequirementPhase>('during');
   const customRequirements = useMemo(
-    () => requiredDocuments.filter((doc) => !isStandardRequirementItem(doc)),
+    () => requiredDocuments.filter(doc => requirementPhase(doc) !== 'pre'),
     [requiredDocuments]
   );
   const [docTitle, setDocTitle] = useState('');
@@ -244,7 +244,7 @@ export function AdminEmployees() {
     for (const r of assigned) {
       if (r && r.id) map.set(r.id, r);
     }
-    // Keep historical trainee uploads visible to instructors.
+    // Unassigned legacy uploads must not create extra pre-requirement rows.
     const submitted = (emp.submittedDocuments || {}) as Record<string, any>;
     const standardAndAliasKeys = new Set([
       ...REQUIRED_TRAINEE_DOC_KEYS,
@@ -260,7 +260,7 @@ export function AdminEmployees() {
       'agreement',
     ]);
     for (const [docKey, docVal] of Object.entries(submitted)) {
-      if (!docVal || typeof docVal !== 'object') continue;
+      if (!docVal || typeof docVal !== 'object' || requirementPhase(docVal) === 'pre') continue;
       if (standardAndAliasKeys.has(docKey as any) || map.has(docKey)) continue;
       const submittedTitle = String(docVal.title || '').toLowerCase().trim();
       const matchesStandardTitle =
@@ -432,7 +432,7 @@ export function AdminEmployees() {
       instructorId: currentUser?.id,
       templateUrl: optUrl,
       templateName: optFileName,
-      phase: docPhase,
+      phase: targetKeySnap ? 'pre' : docPhase,
       targetRequirementKey: targetKeySnap,
       maxFileSize: maxBytes,
       allowedFileTypes: allowedTypesSnap,
@@ -551,7 +551,7 @@ export function AdminEmployees() {
         uploadedBy: currentUser?.name || 'Instructor',
         templateUrl: previewUrl,
         templateName: item.file.name,
-        phase: item.phase,
+        phase: item.targetKey === 'new' ? item.phase : 'pre',
         targetRequirementKey: item.targetKey !== 'new' ? item.targetKey : undefined,
         maxFileSize: 10 * 1024 * 1024,
         allowedFileTypes: ['.pdf', '.docx', '.png', '.jpg'],
@@ -2598,7 +2598,7 @@ export function AdminEmployees() {
                     type="button"
                     onClick={() => {
                       setAddDocFile(null);
-                      setDocPhase('pre');
+                      setDocPhase('during');
                       setAddDocTargetKey('new');
                       setShowAddDocModal(true);
                     }}
@@ -5610,7 +5610,7 @@ export function AdminEmployees() {
                     onChange={(e) => setAddDocTargetKey(e.target.value)}
                     className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-violet-500/20"
                   >
-                    <option value="new">⭐ New Custom Requirement (Trainee Submits)</option>
+                    <option value="new">New During or Post Requirement</option>
                     <optgroup label="Attach Template to Standard Requirement">
                       {REQUIRED_TRAINEE_DOCUMENTS.map((req) => (
                         <option key={req.key} value={req.key}>
@@ -5935,7 +5935,7 @@ export function AdminEmployees() {
                         id: `batch-${Date.now()}-${i}`,
                         file: f,
                         title: matchedStd ? matchedStd.title : nameWithoutExt,
-                        phase: 'pre' as RequirementPhase,
+                        phase: 'during' as RequirementPhase,
                         targetKey: matchedStd ? matchedStd.key : 'new',
                         description: `Instructor template for ${nameWithoutExt}`,
                         notes: '',

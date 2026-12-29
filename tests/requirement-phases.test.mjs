@@ -38,15 +38,20 @@ test('all three categories remain visible with ten standard pre-requirements', (
   assert.match(panels[2], /Post-Requirements.*No requirements added yet/);
 });
 
-test('saved and legacy documents appear only in their own category', () => {
+test('legacy extras cannot expand Pre and later phases keep their own documents', () => {
   const docs = [{ title: 'Legacy file' }, { phase: 'during', title: 'Weekly report' }, { phase: 'post', title: 'Final reflection' }];
   const panels = groups(JSON.parse(JSON.stringify(docs)));
-  docs.forEach((doc, i) => assert.deepEqual(panels.map(panel => panel.includes(doc.title)), [0, 1, 2].map(j => i === j)));
+  assert.doesNotMatch(panels.join(''), /Legacy file/);
+  assert.equal((panels[0].match(/<p>/g) || []).length, 10);
+  assert.match(panels[1], /Weekly report/);
+  assert.match(panels[2], /Final reflection/);
 });
 
 test('new documents can choose a phase while standard templates stay locked to pre', () => {
   const select = standard => render(h(RequirementPhaseSelect, { value: 'post', standard, onChange() {} }));
-  assert.equal(select(false).match(/<option/g).length, 3);
+  assert.equal(select(false).match(/<option/g).length, 2);
+  assert.doesNotMatch(select(false), /value="pre"/);
+  assert.match(select(false), /value="during"/);
   assert.match(select(false), /value="post" selected/);
   assert.match(select(true), /disabled.*value="pre" selected/);
 });
@@ -120,7 +125,13 @@ test('instructor compliance shows each phase and switches the selected traineeâ€
   });
   const props = {
     standardCount: standard.length, standard: h('p', null, 'Standard checklist'),
-    additional: [{ phase: 'during', title: 'Weekly log' }, { phase: 'post', title: 'Final certificate' }],
+    additional: [
+      { title: 'evaluationForm.pdf' },
+      { title: 'evaluationReport.pdf', phase: 'pre' },
+      { title: 'dutiesAndResponsibilities.pdf' },
+      { phase: 'during', title: 'Weekly log' },
+      { phase: 'post', title: 'Final certificate' },
+    ],
     renderAdditional: docs => docs.map(doc => h('p', { key: doc.title }, doc.title)),
   };
   const tree = () => CompliancePhases(props);
@@ -131,6 +142,7 @@ test('instructor compliance shows each phase and switches the selected traineeâ€
     if (i) buttons[i].props.onClick();
     const output = render(tree());
     assert.ok(output.includes(title));
+    assert.doesNotMatch(output, /evaluationForm|evaluationReport|dutiesAndResponsibilities/);
     assert.equal((output.match(/<p>/g) || []).length, 1);
   }
   props.additional = [];

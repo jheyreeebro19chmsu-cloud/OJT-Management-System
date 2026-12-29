@@ -16,7 +16,7 @@ export function RequirementPhaseSelect({ value, onChange, standard = false }: {
         disabled={standard}
         onChange={(event) => onChange(event.target.value as RequirementPhase)}
       >
-        {requirementPhases.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+        {requirementPhases.filter(({ id }) => standard ? id === 'pre' : id !== 'pre').map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
       </select>
       {standard && <span className="mt-1 block font-normal text-slate-500">Standard templates belong to Pre-Requirements.</span>}
     </label>
@@ -43,7 +43,7 @@ export function RequirementGroups<T extends { phase?: RequirementPhase; targetRe
   return (
     <div className="space-y-3">
       {requirementPhases.map(({ id, label, description }) => {
-        const docs = additional.filter((doc) => requirementPhase(doc) === id);
+        const docs = id === 'pre' ? [] : additional.filter(doc => requirementPhase(doc) === id);
         const count = docs.length + (id === 'pre' ? standardCount : 0);
         const Icon = icons[id];
         return (
@@ -88,12 +88,12 @@ export function CompliancePhases<T extends { phase?: RequirementPhase; targetReq
   standard: ReactNode;
 }) {
   const [active, setActive] = useState<RequirementPhase>('pre');
-  const selected = additional.filter(doc => requirementPhase(doc) === active);
+  const selected = active === 'pre' ? [] : additional.filter(doc => requirementPhase(doc) === active);
   return (
     <section className="space-y-3">
       <div role="group" aria-label="Document phase" className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         {requirementPhases.map(({ id, label }) => {
-          const count = (id === 'pre' ? standardCount : 0) +
+          const count = id === 'pre' ? standardCount :
             additional.filter(doc => requirementPhase(doc) === id).length;
           const Icon = icons[id];
           return (

@@ -73,3 +73,20 @@ test('disapproved days only appear in detail and CSV, and missing status means p
   assert.deepEqual(attendanceRows(records, 'disapproved').displayedDetailedRecords, [records[2]]);
   assert.deepEqual(attendanceRows(records, 'approved').displayedDetailedRecords, [records[0]]);
 });
+
+test('pre-requirements stay at ten for every trainee despite legacy uploads and assignments', () => {
+  const names = ['evaluationForm', 'evaluationReport', 'dutiesAndResponsibilities'];
+  const uploads = Object.fromEntries(names.map(id => [id, { ...file, name: id + '.pdf' }]));
+  for (const id of ['a1', 'a2']) {
+    const additional = names.map((key, index) => ({
+      id: key, title: key + '.pdf', employeeId: id, required: true, phase: index ? 'pre' : undefined,
+    }));
+    const student = { ...emp, id, submittedDocuments: { ...complete, ...uploads } };
+    const result = complianceFor(student, additional, resolve);
+    assert.equal(result.items.length, 10);
+    assert.equal(result.uploadedCount, 10);
+    assert.equal(result.passedCount, 10);
+    assert.equal(result.gaps.length, 0);
+    assert.ok(names.every(key => student.submittedDocuments[key]));
+  }
+});

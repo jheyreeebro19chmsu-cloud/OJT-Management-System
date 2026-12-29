@@ -251,7 +251,8 @@ export function isAdditionalRequirementAssignedToTrainee(
   if (/^\s*synced from (?:instructor|hte) announcement\b/i.test(String(req.notes || ''))) {
     return false;
   }
-  if (isStandardRequirementItem(req, emp.id || emp.employeeId)) {
+  // Only the fixed institutional checklist belongs to Pre, even for direct assignments.
+  if (requirementPhase(req) === 'pre') {
     return false;
   }
 
