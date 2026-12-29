@@ -6,13 +6,13 @@ import { createElement as h } from 'react';
 import { renderToStaticMarkup as render } from 'react-dom/server';
 
 const require = createRequire(import.meta.url);
-function loadComponent(entry) {
+function loadComponent(entry, load = require) {
   const result = buildSync({
     entryPoints: [entry], platform: 'node', format: 'cjs', jsx: 'automatic',
     packages: 'external', bundle: true, write: false,
   });
   const mod = { exports: {} };
-  new Function('module', 'require', result.outputFiles[0].text)(mod, require);
+  new Function('module', 'require', result.outputFiles[0].text)(mod, load);
   return mod.exports;
 }
 
@@ -61,7 +61,7 @@ test('matching titles in different phases remain separate', () => {
   assert.equal(isStandardRequirementItem({ title: 'Template', targetRequirementKey: standard[0].key }), true);
 });
 
-test('trainees can add documents from all three panels, including empty ones', () => {
+test('shared requirement groups only show add buttons when explicitly enabled', () => {
   const added = [];
   const props = { standardCount: 10, additional: [], standard: null, renderAdditional: () => null };
   const html = render(h(RequirementGroups, { ...props, onAdd: phase => added.push(phase) }));
@@ -77,4 +77,62 @@ test('trainees can add documents from all three panels, including empty ones', (
   }
   pressButtons(tree);
   assert.deepEqual(added, ['pre', 'during', 'post']);
+});
+
+test('trainee checklist shows only the ten standard upload slots and their templates', () => {
+  const { StaticRouter } = require('react-router-dom');
+  const result = buildSync({
+    entryPoints: ['src/app/pages/Documents.tsx'], platform: 'node', format: 'cjs',
+    jsx: 'automatic', packages: 'external', bundle: true, write: false,
+    external: ['*/store/AppContext', '../services/*', '*/utils/attachmentHelper'],
+  });
+  const employee = {
+    id: 'qa', role: 'employee', approvalStatus: 'pending',
+    submittedDocuments: { oldKey: { name: 'hidden-extra.pdf', title: 'Legacy extra upload' } },
+  };
+  const ctx = {
+    currentUser: employee, getCurrentEmployee: () => employee, settings: {},
+    getEmployeeRequiredDocuments: () => [
+      { id: 'extra1', title: 'Extra assigned document', employeeId: 'qa', required: true },
+      { id: 'extra2', title: 'Extra post document', employeeId: 'qa', phase: 'post' },
+      { id: 'template', title: 'Template', targetRequirementKey: standard[0].key,
+        fileName: 'agreement-template.pdf', fileUrl: '/example.pdf' },
+    ],
+  };
+  const mod = { exports: {} };
+  new Function('module', 'require', result.outputFiles[0].text)(mod, id => {
+    if (id.endsWith('/store/AppContext')) return { useApp: () => ctx };
+    if (id.includes('/services/') || id.endsWith('/attachmentHelper')) return {};
+    return require(id);
+  });
+  const html = render(h(StaticRouter, { location: '/trainee/documents' }, h(mod.exports.Documents)));
+  assert.equal((html.match(/for="attach-doc-btn-/g) || []).length, 10);
+  assert.match(html, /agreement-template.pdf/);
+  assert.doesNotMatch(html, /Extra assigned document|Extra post document|Legacy extra upload|hidden-extra.pdf|Additional documents|Add Document/i);
+  assert.ok(employee.submittedDocuments.oldKey);
+});
+
+test('instructor compliance shows each phase and switches the selected trainee’s documents', () => {
+  let active;
+  const { CompliancePhases } = loadComponent('src/app/components/RequirementGroups.tsx', id => {
+    if (id !== 'react') return require(id);
+    return { ...require(id), useState: initial => [active ?? initial, value => { active = value; }] };
+  });
+  const props = {
+    standardCount: standard.length, standard: h('p', null, 'Standard checklist'),
+    additional: [{ phase: 'during', title: 'Weekly log' }, { phase: 'post', title: 'Final certificate' }],
+    renderAdditional: docs => docs.map(doc => h('p', { key: doc.title }, doc.title)),
+  };
+  const tree = () => CompliancePhases(props);
+  const buttons = tree().props.children[0].props.children;
+  const html = render(tree());
+  assert.match(html, /Pre-Requirements.*>10<.*During Requirements.*>1<.*Post-Requirements.*>1</);
+  for (const [i, title] of ['Standard checklist', 'Weekly log', 'Final certificate'].entries()) {
+    if (i) buttons[i].props.onClick();
+    const output = render(tree());
+    assert.ok(output.includes(title));
+    assert.equal((output.match(/<p>/g) || []).length, 1);
+  }
+  props.additional = [];
+  assert.match(render(tree()), /No requirements assigned for this phase/);
 });

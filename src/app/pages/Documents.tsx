@@ -1,5 +1,4 @@
-import { RequirementGroups, RequirementPhaseSelect } from '../components/RequirementGroups';
-import { sameRequirementTitle, type RequirementPhase } from '../data/requirementPhases';
+import { sameRequirementTitle } from '../data/requirementPhases';
 import React, { useState, useMemo, useEffect } from 'react';
 import {
   FileText,
@@ -44,7 +43,6 @@ import {
   REQUIRED_TRAINEE_DOC_KEYS,
   getTraineeDocItem,
   isStandardRequirementItem,
-  isAdditionalRequirementAssignedToTrainee,
 } from '../data/documentRequirements';
 import { downloadDocument, getFileCategory, resolveSafeDocumentViewUrl } from '../utils/attachmentHelper';
 import { logActivity } from '../services/activityLogService';
@@ -52,17 +50,6 @@ import { isTraineeEnrolledAndDeployed, hasRealUploadedDocFile } from '../utils/h
 import { getPaginationWindow } from '../utils/pagination';
 
 export const STANDARD_REQUIRED_DOCS = REQUIRED_TRAINEE_DOCUMENTS;
-
-export const COMMON_DOCUMENT_SUGGESTIONS = [
-  { title: 'Barangay Clearance', desc: 'Official Barangay Clearance certificate for OJT internship deployment' },
-  { title: 'Police Clearance', desc: 'National Police Clearance certificate' },
-  { title: 'COVID-19 Vaccination Card', desc: 'Proof of COVID-19 vaccination / DOH VaxCert record' },
-  { title: 'Certificate of Registration (COR)', desc: 'Official student Certificate of Registration for the current academic term' },
-  { title: 'Good Moral Certificate', desc: 'Certificate of Good Moral Character from the Office of Student Affairs' },
-  { title: 'Medical / Health Clearance', desc: 'Fit to Work / Medical Examination Clearance certificate' },
-  { title: 'Student Accident Insurance', desc: 'Official student accident insurance policy or certificate of coverage' },
-  { title: 'Special Order / Endorsement Memo', desc: 'College endorsement letter or departmental special order' },
-];
 
 export interface SubmitDialogFile {
   id: string;
@@ -107,9 +94,6 @@ export function Documents() {
     getCurrentEmployee,
     updateEmployee,
     getEmployeeRequiredDocuments,
-    addRequiredDocument,
-    updateRequiredDocument,
-    deleteRequiredDocument,
     submitRequiredDocument,
     getRequiredDocumentSubmission,
     refreshData,
@@ -127,16 +111,6 @@ export function Documents() {
   const [docPage, setDocPage] = useState(1);
   const [docPerPage, setDocPerPage] = useState(10);
 
-  // Trainee can add more custom documents
-  const [addDocDialog, setAddDocDialog] = useState<{
-    phase: RequirementPhase;
-    title: string;
-    description: string;
-    notes: string;
-    files: SubmitDialogFile[];
-  } | null>(null);
-  const [isAddingDoc, setIsAddingDoc] = useState(false);
-
   // Trainee can edit and update existing documents
   const [editDocDialog, setEditDocDialog] = useState<{
     docKey: string;
@@ -144,7 +118,6 @@ export function Documents() {
     description: string;
     notes: string;
     files: SubmitDialogFile[];
-    isCustom: boolean;
   } | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const hasLocalDocMutationRef = React.useRef(false);
@@ -234,31 +207,27 @@ export function Documents() {
   };
 
   const targetEmpLookup = employee?.id || currentUser?.employeeId || currentUser?.id || 'all';
-  const customRequiredDocs = useMemo(() => {
-    const baseDocs = getEmployeeRequiredDocuments(targetEmpLookup);
+  const standardTemplates = useMemo(() => {
+    const baseDocs = getEmployeeRequiredDocuments(targetEmpLookup).filter(d => isStandardRequirementItem(d, targetEmpLookup));
     if (!liveCloudRequirements || liveCloudRequirements.length === 0) return baseDocs;
     const mergedMap = new Map<string, RequiredDocument>();
     for (const d of baseDocs) {
       if (d?.id) mergedMap.set(d.id, d);
     }
-    const empTarget: any = employee || (currentUser ? { id: currentUser.id, employeeId: currentUser.employeeId, course: (currentUser as any).course } : null);
     for (const d of liveCloudRequirements) {
       if (!d?.id) continue;
-      const isStd = isStandardRequirementItem(d, targetEmpLookup);
-      const isAssignedAddl = empTarget ? isAdditionalRequirementAssignedToTrainee(d, empTarget) : false;
-      if (!isStd && !isAssignedAddl) continue;
+      if (!isStandardRequirementItem(d, targetEmpLookup)) continue;
       const prev = mergedMap.get(d.id);
       // Cloud store is authoritative for live metadata/templates when not already present
       mergedMap.set(d.id, prev ? { ...d, ...prev } : d);
     }
     return Array.from(mergedMap.values());
-  }, [getEmployeeRequiredDocuments, targetEmpLookup, liveCloudRequirements, employee, currentUser]);
+  }, [getEmployeeRequiredDocuments, targetEmpLookup, liveCloudRequirements]);
 
-  const allDocRequirements = useMemo(() => {
-    // 1. Process standard 10 documents and enrich with any instructor-uploaded template
-    const list: any[] = STANDARD_REQUIRED_DOCS.map((std) => {
-      // Find matching instructor template from customRequiredDocs
-      const customMatch = customRequiredDocs.find((c) =>
+  // Only institutional requirements create rows. Saved uploads and templates enrich those rows.
+  const standardDocRequirements = useMemo(() => {
+    return STANDARD_REQUIRED_DOCS.map((std) => {
+      const customMatch = standardTemplates.find((c) =>
         c.targetRequirementKey === std.key ||
         c.id === std.id ||
         c.id === `req-${std.key}-${employee?.id}` ||
@@ -306,7 +275,6 @@ export function Documents() {
 
       return {
         ...std,
-        custom: false,
         maxFileSize: customMatch?.maxFileSize,
         allowedFileTypes: customMatch?.allowedFileTypes,
         instructorDoc: fileUrl || (instructorFiles && instructorFiles.length > 0)
@@ -322,130 +290,7 @@ export function Documents() {
           : undefined,
       };
     });
-
-    // 2. Add Additional Documents assigned to THIS existing trainee (both Instructor-published for current cohort & trainee-created)
-    //    Newly registered trainees created after an Instructor requirement was published only receive the 10 pre-requirements.
-    const empForFilter: any = employee || (currentUser ? { id: currentUser.id, employeeId: currentUser.employeeId } : null);
-    for (const custom of customRequiredDocs) {
-      if (!empForFilter || !isAdditionalRequirementAssignedToTrainee(custom, empForFilter)) continue;
-
-      const isAlreadyCovered = list.some((d) => {
-        return (
-          d.key === custom.id ||
-          d.id === custom.id ||
-          custom.targetRequirementKey === d.key ||
-          sameRequirementTitle(d, custom)
-        );
-      });
-
-      if (!isAlreadyCovered) {
-        let customFiles = custom.files;
-        let customFileUrl = custom.fileUrl || custom.dataUrl || custom.templateUrl;
-        let customFileName = custom.fileName || custom.templateName;
-        if ((!customFiles || customFiles.length === 0 || !customFileUrl) && typeof window !== 'undefined') {
-          try {
-            const cachedStr =
-              localStorage.getItem(`ojt_instructor_doc_files_${custom.id}`) ||
-              localStorage.getItem(`ojt_template_${custom.id}`);
-            if (cachedStr) {
-              const parsed = JSON.parse(cachedStr);
-              if (!customFileUrl) customFileUrl = parsed.fileUrl || parsed.dataUrl || parsed.url;
-              if (!customFileName) customFileName = parsed.fileName || parsed.name;
-              if ((!customFiles || customFiles.length === 0) && Array.isArray(parsed.files)) {
-                customFiles = parsed.files;
-              }
-            }
-          } catch {}
-        }
-        const isTraineeOwn = Boolean(
-          custom.employeeId &&
-            custom.employeeId !== 'all' &&
-            custom.uploadedBy !== 'Instructor' &&
-            !/^required document added by\b/i.test(String(custom.description || ''))
-        );
-        list.push({
-          key: custom.id as any,
-          phase: custom.phase,
-          id: custom.id,
-          num: String(list.length + 1),
-          title: custom.title,
-          subtitle: custom.notes || 'Additional Document',
-          desc: custom.description || (isTraineeOwn ? 'Custom OJT compliance document submitted by trainee.' : 'Additional departmental document added by Instructor.'),
-          icon: FileText,
-          color: 'from-violet-600 to-indigo-700',
-          badgeColor: 'bg-violet-100 text-violet-800 border-violet-200',
-          custom: true,
-          dueDate: custom.dueDate,
-          maxFileSize: custom.maxFileSize,
-          allowedFileTypes: custom.allowedFileTypes,
-          targetCourse: custom.targetCourse,
-          traineeAdded: isTraineeOwn,
-          instructorDoc:
-            customFileUrl || (customFiles && customFiles.length > 0)
-              ? {
-                  fileName: customFileName || customFiles?.[0]?.name || `${custom.title}.pdf`,
-                  fileUrl: (customFileUrl || customFiles?.[0]?.fileUrl || customFiles?.[0]?.dataUrl || '')!,
-                  dataUrl: custom.dataUrl || customFileUrl || customFiles?.[0]?.dataUrl,
-                  fileSize: custom.fileSize || customFiles?.[0]?.size,
-                  notes: custom.notes,
-                  uploadedAt: custom.createdAt,
-                  files: customFiles,
-                }
-              : undefined,
-        });
-      }
-    }
-
-    // 3. Also include any extra custom documents actually uploaded in submittedDocs by this trainee that are not in list
-    for (const [key, docItem] of Object.entries(submittedDocs)) {
-      if (!docItem || typeof docItem !== 'object') continue;
-      const hasUploadedFile = Boolean(
-        docItem.fileUrl || docItem.dataUrl || docItem.name || (Array.isArray(docItem.files) && docItem.files.length > 0)
-      );
-      if (!hasUploadedFile) continue;
-      const itemTitle = String((docItem as any).title || '').toLowerCase().trim();
-      const isCovered = list.some(
-        (d) =>
-          d.key === key ||
-          d.id === key ||
-          (itemTitle && d.title.toLowerCase().trim() === itemTitle)
-      );
-      const isAlias = [
-        'parent_consent',
-        'memorandum',
-        'clearance',
-        'endorsement_letter',
-        'endorsementLetter',
-        'applicationForm',
-        'application_letter',
-        'applicationLetter',
-        'training_plan',
-        'agreement',
-      ].includes(key);
-      if (!isCovered && !isAlias) {
-        list.push({
-          key: key as any,
-          id: key,
-          num: String(list.length + 1),
-          title: (docItem as any).title || docItem.name || 'Additional Document',
-          subtitle: docItem.notes || 'Additional Document',
-          desc: docItem.description || 'Additional submitted compliance document.',
-          icon: FileText,
-          color: 'from-emerald-600 to-teal-700',
-          badgeColor: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-          custom: true,
-          traineeAdded: true,
-        });
-      }
-    }
-
-    return list;
-  }, [customRequiredDocs, employee?.id, submittedDocs]);
-
-  const standardDocRequirements = useMemo(
-    () => allDocRequirements.filter((item) => !item.custom && !item.traineeAdded),
-    [allDocRequirements]
-  );
+  }, [standardTemplates, employee?.id]);
 
   const totalRequired = standardDocRequirements.length;
   const uploadedCount = standardDocRequirements.filter((k) => {
@@ -476,11 +321,6 @@ export function Documents() {
   const missingCount = missingDocs.length;
   const progressPercent = totalRequired > 0 ? Math.round((uploadedCount / totalRequired) * 100) : 100;
 
-  const additionalDocRequirements = useMemo(
-    () => allDocRequirements.filter((item) => Boolean(item.custom || item.traineeAdded)),
-    [allDocRequirements]
-  );
-
   const matchesDocFilter = (item: any) => {
     const doc = getDocItem(item.key);
     const hasFile = Boolean(doc?.dataUrl || doc?.name || doc?.fileUrl);
@@ -506,10 +346,6 @@ export function Documents() {
   const filteredDocRequirements = useMemo(() => {
     return standardDocRequirements.filter(matchesDocFilter);
   }, [standardDocRequirements, submittedDocs, statusFilter, searchQuery]);
-
-  const filteredAdditionalDocRequirements = useMemo(() => {
-    return additionalDocRequirements.filter(matchesDocFilter);
-  }, [additionalDocRequirements, submittedDocs, statusFilter, searchQuery]);
 
   useEffect(() => {
     setDocPage(1);
@@ -754,7 +590,7 @@ export function Documents() {
     if (!fileList || fileList.length === 0) return;
     const rawFiles = Array.from(fileList);
 
-    const targetReq = allDocRequirements.find((d) => d.key === docKey || d.id === docKey);
+    const targetReq = standardDocRequirements.find((d) => d.key === docKey || d.id === docKey);
     const maxBytes = targetReq?.maxFileSize || 10 * 1024 * 1024;
     const maxMB = Math.round(maxBytes / (1024 * 1024)) || 10;
 
@@ -820,7 +656,7 @@ export function Documents() {
 
   const handleDialogAddMoreFiles = (fileList: FileList | null) => {
     if (!fileList || !submitDialog) return;
-    const targetReq = allDocRequirements.find(
+    const targetReq = standardDocRequirements.find(
       (d) => d.key === submitDialog.docKey || d.id === submitDialog.docKey
     );
     const maxBytes = targetReq?.maxFileSize || 10 * 1024 * 1024;
@@ -848,7 +684,7 @@ export function Documents() {
         size: file.size,
         fileType: file.type || 'application/octet-stream',
       };
-      preuploadSelectedFile(submitDialog?.docKey || 'custom_doc', fileObj);
+      preuploadSelectedFile(submitDialog.docKey, fileObj);
       validFiles.push(fileObj);
     }
 
@@ -944,9 +780,10 @@ export function Documents() {
       return;
     }
 
+    const meta = standardDocRequirements.find((d) => d.key === docKey || d.id === docKey);
+    if (!meta) return;
     hasLocalDocMutationRef.current = true;
     setUploadingKey(docKey);
-    const meta = allDocRequirements.find((d) => d.key === docKey || d.id === docKey);
     const empId = employee?.id || employee?.employeeId || currentUser?.employeeId || currentUser?.id || '';
     const targetEmpId = employee?.id || employee?.employeeId || currentUser?.employeeId || currentUser?.id || '';
     const uploadedAtIso = new Date().toISOString();
@@ -979,7 +816,6 @@ export function Documents() {
 
         const docItem: TraineeDocumentItem = {
           name: displayName,
-          ...(meta?.custom && meta?.title ? { title: meta.title } : {}),
           size: totalBytes,
           dataUrl: primaryFile.dataUrl,
           fileUrl: primaryFile.fileUrl,
@@ -1174,19 +1010,8 @@ export function Documents() {
   };
 
   const handleRemoveDoc = (docKey: string) => {
-    const meta = allDocRequirements.find((d) => d.key === docKey || d.id === docKey);
-    const isTraineeCreated = Boolean(meta?.traineeAdded);
-    const isCustom = Boolean(meta?.custom || meta?.traineeAdded);
-
-    if (isCustom) {
-      const msg = isTraineeCreated
-        ? `Are you sure you want to remove the document "${meta?.title || docKey}"?`
-        : `Remove your uploaded file(s) from "${meta?.title || docKey}"?`;
-      if (!window.confirm(msg)) {
-        return;
-      }
-    }
-
+    const meta = standardDocRequirements.find((d) => d.key === docKey || d.id === docKey);
+    if (!meta) return;
     hasLocalDocMutationRef.current = true;
     const updatedDocs: TraineeDocuments = { ...submittedDocs };
     delete (updatedDocs as any)[docKey];
@@ -1236,22 +1061,9 @@ export function Documents() {
         (req.key === 'medical' ? (updatedDocs as any).clearance : undefined);
       return Boolean(doc?.dataUrl || doc?.name || doc?.fileUrl);
     }).length;
-    const isStandardDoc = standardDocRequirements.some((req) => req.key === docKey);
-    const remainingPassedCount = standardDocRequirements.filter((req) => {
-      if (req.key === docKey) return false;
-      const doc =
-        updatedDocs[req.key as keyof TraineeDocuments] ||
-        (req.key === 'consent' ? (updatedDocs as any).parent_consent : undefined) ||
-        (req.key === 'moa' ? (updatedDocs as any).endorsement : undefined) ||
-        (req.key === 'medical' ? (updatedDocs as any).clearance : undefined);
-      return doc?.status === 'passed' && Boolean(doc?.dataUrl || doc?.name || doc?.fileUrl);
-    }).length;
-    const allStandardPassed = remainingCount === totalRequired && remainingPassedCount === totalRequired;
-
     const targetEmpId = employee?.id || employee?.employeeId || currentUser?.employeeId || currentUser?.id || '';
-    const removalStatus = allStandardPassed ? 'passed' : remainingCount > 0 ? 'partial' : 'pending';
-    const finalPassedAfterRemove = isStandardDoc ? false : allStandardPassed;
-    const finalStatusAfterRemove = isStandardDoc ? (remainingCount > 0 ? 'partial' : 'pending') : removalStatus;
+    const finalPassedAfterRemove = false;
+    const finalStatusAfterRemove = remainingCount > 0 ? 'partial' : 'pending';
     if (employee) {
       void updateEmployee(employee.id, {
         submittedDocuments: updatedDocs,
@@ -1288,117 +1100,7 @@ export function Documents() {
       } catch {}
     }
 
-    if (isTraineeCreated && deleteRequiredDocument) {
-      deleteRequiredDocument(docKey);
-    }
-
     toast.info(`${meta?.title || 'Document'} removed.`);
-  };
-
-  const handleAddDialogAddFiles = (fileList: FileList | null) => {
-    if (!fileList || !addDocDialog) return;
-    const rawFiles = Array.from(fileList);
-    const validFiles: SubmitDialogFile[] = [];
-
-    for (const file of rawFiles) {
-      const check = isFileTypeAllowed(file);
-      if (!check.allowed) {
-        toast.error(`"${file.name}": ${check.reason || 'Unsupported format'}`);
-        continue;
-      }
-      if (file.size < 200) {
-        toast.error(`"${file.name}": File is empty or corrupted.`);
-        continue;
-      }
-      if (file.size > 10 * 1024 * 1024) {
-        toast.error(`"${file.name}": File exceeds 10MB limit.`);
-        continue;
-      }
-      const fileObj: SubmitDialogFile = {
-        id: `add-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-        file,
-        name: file.name,
-        size: file.size,
-        fileType: file.type || 'application/octet-stream',
-      };
-      preuploadSelectedFile(submitDialog?.docKey || 'custom_doc', fileObj);
-      validFiles.push(fileObj);
-    }
-
-    if (validFiles.length > 0) {
-      setAddDocDialog({
-        ...addDocDialog,
-        files: [...addDocDialog.files, ...validFiles],
-      });
-      toast.success(`Added ${validFiles.length} file${validFiles.length > 1 ? 's' : ''}.`);
-    }
-  };
-
-  const handleAddDialogRemoveFile = (index: number) => {
-    if (!addDocDialog) return;
-    setAddDocDialog({
-      ...addDocDialog,
-      files: addDocDialog.files.filter((_, i) => i !== index),
-    });
-  };
-
-  const openAddDocument = (phase: RequirementPhase = 'pre') => {
-    setAddDocDialog({ phase, title: '', description: '', notes: '', files: [] });
-  };
-
-  const handleAddDocumentSubmit = async () => {
-    if (!addDocDialog) return;
-    const title = addDocDialog.title.trim();
-    if (!title) {
-      toast.error('Please enter a document title or pick a suggestion.');
-      return;
-    }
-
-    const targetEmpId = employee?.id || employee?.employeeId || currentUser?.employeeId || currentUser?.id || '';
-    if (!targetEmpId) {
-      toast.error('User profile not found. Please log in again.');
-      return;
-    }
-
-    setIsAddingDoc(true);
-    try {
-      const dialogSnapshot = { ...addDocDialog, files: [...addDocDialog.files] };
-      // Close dialog immediately so UI never blocks
-      setAddDocDialog(null);
-      setIsAddingDoc(false);
-
-      // 1. Add requirement to AppContext / storage
-      const createdReq = addRequiredDocument(targetEmpId, {
-        phase: dialogSnapshot.phase,
-        title,
-        description: dialogSnapshot.description.trim() || 'Custom OJT document submitted by trainee.',
-        notes: dialogSnapshot.notes.trim() || '',
-        required: false,
-        academicYear: settings?.activeAcademicYear,
-        submittedByRole: 'employee',
-      });
-      setSearchQuery('');
-      setStatusFilter('all');
-      const docKey = createdReq?.id || `doc-custom-${Date.now()}`;
-
-      // 2. If files were selected, attach optimistically & finish upload in background
-      if (dialogSnapshot.files.length > 0) {
-        void handleFileUpload(
-          docKey,
-          dialogSnapshot.files,
-          dialogSnapshot.description.trim(),
-          dialogSnapshot.notes.trim(),
-          false
-        );
-      } else {
-        toast.success(`Document requirement "${title}" added! You can attach files anytime.`);
-      }
-    } catch (err: any) {
-      console.error('Failed to add document:', err);
-      toast.error('Failed to add document: ' + (err?.message || 'Error occurred'));
-    } finally {
-      setIsAddingDoc(false);
-    }
   };
 
   const openEditDocDialog = (item: any) => {
@@ -1416,10 +1118,9 @@ export function Documents() {
     setEditDocDialog({
       docKey: item.key,
       title: (doc as any)?.title || item.title,
-      description: doc?.description || (item.custom ? '' : item.desc) || '',
+      description: doc?.description || item.desc || '',
       notes: doc?.notes || '',
       files: existingFiles,
-      isCustom: Boolean(item.custom || item.traineeAdded),
     });
   };
 
@@ -1472,7 +1173,7 @@ export function Documents() {
 
   const handleEditDocumentSubmit = async () => {
     if (!editDocDialog) return;
-    const { docKey, title, description, notes, files, isCustom } = editDocDialog;
+    const { docKey, title, description, notes, files } = editDocDialog;
     const cleanTitle = title.trim();
     if (!cleanTitle) {
       toast.error('Document title cannot be empty.');
@@ -1537,7 +1238,6 @@ export function Documents() {
         notes: notes.trim(),
         source: 'portal',
         files: filesToApply,
-        title: isCustom ? cleanTitle : undefined,
       };
 
       const updatedDocs: TraineeDocuments = {
@@ -1624,14 +1324,6 @@ export function Documents() {
     };
 
     applyEditedState(optimisticFiles, !hasNewFiles);
-
-    if (isCustom && updateRequiredDocument) {
-      updateRequiredDocument(docKey, {
-        title: cleanTitle,
-        description: description.trim(),
-        notes: notes.trim(),
-      });
-    }
 
     setIsSavingEdit(false);
     setEditDocDialog(null);
@@ -1747,11 +1439,6 @@ export function Documents() {
                 <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider">
                   DOC #{item.num}
                 </span>
-                {item.custom && (
-                  <span className="text-[9px] font-bold bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded border border-purple-200">
-                    Additional • Optional
-                  </span>
-                )}
                 <span className="text-[10px] text-slate-400 font-medium">
                   • {item.allowedFileTypes?.length
                       ? item.allowedFileTypes.map((t: string) => t.replace('.', '').toUpperCase()).join(', ')
@@ -1870,26 +1557,6 @@ export function Documents() {
 
             {!hasFile && (
               <div className="flex items-center gap-1.5">
-                {item.traineeAdded && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => openEditDocDialog(item)}
-                      className="h-8 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer border border-slate-200 whitespace-nowrap"
-                      title="Edit document title or description"
-                    >
-                      <Edit2 size={12} /> Edit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveDoc(item.key)}
-                      className="h-8 w-8 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 inline-flex items-center justify-center transition-colors cursor-pointer border border-slate-200"
-                      title="Delete this document requirement"
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </>
-                )}
                 <label
                   htmlFor={`attach-doc-btn-${item.key}`}
                   className={`h-8 px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer shadow-xs whitespace-nowrap ${
@@ -2315,15 +1982,6 @@ export function Documents() {
         </div>
 
         <div className="flex items-center gap-2.5 self-start sm:self-center shrink-0 flex-wrap">
-          <button
-            type="button"
-            onClick={() => openAddDocument()}
-            className="px-4 py-2 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs font-bold inline-flex items-center gap-2 shadow-md shadow-blue-200 transition-all cursor-pointer hover:shadow-lg hover:scale-[1.02] active:scale-[0.98]"
-            title="Add another document to your records"
-          >
-            <Plus size={16} /> Add Document
-          </button>
-
           <span
             className={`px-3.5 py-1.5 rounded-full text-xs font-bold border flex items-center gap-1.5 shadow-sm ${
               isAllPassed
@@ -2535,15 +2193,6 @@ export function Documents() {
               <Clock size={13} />
               Action Needed ({missingCount})
             </button>
-
-            <button
-              type="button"
-              onClick={() => openAddDocument()}
-              className="px-3.5 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition-all whitespace-nowrap cursor-pointer flex items-center gap-1.5 ml-auto sm:ml-0"
-              title="Add a custom document to your list"
-            >
-              <Plus size={13} /> Add Document
-            </button>
           </div>
 
           <div className="relative w-full sm:w-72">
@@ -2568,7 +2217,7 @@ export function Documents() {
         </div>
 
         {/* Attachment Rows List */}
-        {filteredDocRequirements.length === 0 && filteredAdditionalDocRequirements.length === 0 && (
+        {filteredDocRequirements.length === 0 && (
           <div className="p-8 text-center bg-white rounded-2xl border border-dashed border-slate-200">
             <FileGeneric size={32} className="mx-auto text-slate-300 mb-2" />
             <p className="text-sm font-semibold text-slate-700">No documents found matching your filter</p>
@@ -2585,86 +2234,76 @@ export function Documents() {
             </button>
           </div>
         )}
-        <RequirementGroups
-          onAdd={openAddDocument}
-          filtering={Boolean(searchQuery.trim() || statusFilter !== 'all')}
-          standardCount={filteredDocRequirements.length}
-          additional={filteredAdditionalDocRequirements}
-          standard={(
-          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs divide-y divide-slate-100 overflow-hidden">
-            {paginatedDocRequirements.map((item) => renderDocumentRow(item))}
+        {filteredDocRequirements.length > 0 && (
+          <details open className="rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <summary className="cursor-pointer p-4 text-sm font-bold text-slate-900">
+              Pre-Requirements ({filteredDocRequirements.length})
+            </summary>
+            <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs divide-y divide-slate-100 overflow-hidden">
+              {paginatedDocRequirements.map((item) => renderDocumentRow(item))}
 
-            {totalDocPages > 1 && (
-              <div className="px-4 py-3 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500 no-print">
-                <div className="flex items-center gap-3 flex-wrap">
-                  <span>
-                    Showing{' '}
-                    <strong className="text-slate-800">{(safeDocPage - 1) * docPerPage + 1}</strong> to{' '}
-                    <strong className="text-slate-800">
-                      {Math.min(safeDocPage * docPerPage, filteredDocRequirements.length)}
-                    </strong>{' '}
-                    of <strong className="text-slate-800">{filteredDocRequirements.length}</strong> documents
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <span>Per page:</span>
-                    <select
-                      value={docPerPage}
-                      onChange={(e) => setDocPerPage(Number(e.target.value))}
-                      className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+              {totalDocPages > 1 && (
+                <div className="px-4 py-3 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500 no-print">
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <span>
+                      Showing{' '}
+                      <strong className="text-slate-800">{(safeDocPage - 1) * docPerPage + 1}</strong> to{' '}
+                      <strong className="text-slate-800">
+                        {Math.min(safeDocPage * docPerPage, filteredDocRequirements.length)}
+                      </strong>{' '}
+                      of <strong className="text-slate-800">{filteredDocRequirements.length}</strong> documents
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span>Per page:</span>
+                      <select
+                        value={docPerPage}
+                        onChange={(e) => setDocPerPage(Number(e.target.value))}
+                        className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                      >
+                        <option value={10}>10</option>
+                        <option value={20}>20</option>
+                        <option value={50}>50</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setDocPage((p) => Math.max(1, Math.min(p, totalDocPages) - 1))}
+                      disabled={safeDocPage <= 1}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                     >
-                      <option value={10}>10</option>
-                      <option value={20}>20</option>
-                      <option value={50}>50</option>
-                    </select>
+                      <ChevronLeft size={14} /> Prev
+                    </button>
+                    {getPaginationWindow(safeDocPage, totalDocPages, 7).map((pageNum) => (
+                      <button
+                        key={pageNum}
+                        type="button"
+                        onClick={() => setDocPage(pageNum)}
+                        className={`min-w-[30px] h-7 px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                          pageNum === safeDocPage
+                            ? 'bg-blue-600 text-white shadow-2xs'
+                            : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        {pageNum}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setDocPage((p) => Math.min(totalDocPages, Math.min(p, totalDocPages) + 1))}
+                      disabled={safeDocPage >= totalDocPages}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      Next <ChevronRight size={14} />
+                    </button>
                   </div>
                 </div>
-
-                <div className="flex items-center gap-1 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={() => setDocPage((p) => Math.max(1, Math.min(p, totalDocPages) - 1))}
-                    disabled={safeDocPage <= 1}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                  >
-                    <ChevronLeft size={14} /> Prev
-                  </button>
-                  {getPaginationWindow(safeDocPage, totalDocPages, 7).map((pageNum) => (
-                    <button
-                      key={pageNum}
-                      type="button"
-                      onClick={() => setDocPage(pageNum)}
-                      className={`min-w-[30px] h-7 px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                        pageNum === safeDocPage
-                          ? 'bg-blue-600 text-white shadow-2xs'
-                          : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-                      }`}
-                    >
-                      {pageNum}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => setDocPage((p) => Math.min(totalDocPages, Math.min(p, totalDocPages) + 1))}
-                    disabled={safeDocPage >= totalDocPages}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                  >
-                    Next <ChevronRight size={14} />
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-          )}
-          renderAdditional={(docs) => (
-            <div className="space-y-2">
-              <h3 className="text-sm font-bold text-slate-800">Additional documents</h3>
-              <p className="text-xs text-slate-500">These documents are separate from the 10 mandatory pre-requirements.</p>
-              <div className="bg-white rounded-2xl border border-purple-200/80 shadow-2xs divide-y divide-slate-100 overflow-hidden">
-                {docs.map((item) => renderDocumentRow(item))}
-              </div>
+              )}
             </div>
-          )}
-        />
+          </details>
+        )}
       </div>
 
       {/* Submit Document with Description & Notes Dialog Modal */}
@@ -2846,229 +2485,6 @@ export function Documents() {
         )}
       </AnimatePresence>
 
-      {/* Add New Document Modal (Trainee can add more custom documents) */}
-      <AnimatePresence>
-        {addDocDialog && (
-          <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white rounded-3xl w-full max-w-lg shadow-2xl p-6 border border-slate-100 flex flex-col gap-4 max-h-[92vh] overflow-y-auto"
-            >
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shadow-xs">
-                    <Plus size={22} className="stroke-[2.5]" />
-                  </div>
-                  <div>
-                    <h3 className="font-extrabold text-slate-900 text-base">Add New Document</h3>
-                    <p className="text-xs text-slate-500">Upload additional credentials, clearances, or required certificates</p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setAddDocDialog(null)}
-                  className="p-1 rounded-full text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-
-              {/* Quick Suggestions Pills */}
-              <div className="space-y-1.5">
-                <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1">
-                  <Sparkles size={12} className="text-amber-500" /> Quick Document Suggestions:
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {COMMON_DOCUMENT_SUGGESTIONS.map((sug) => (
-                    <button
-                      key={sug.title}
-                      type="button"
-                      onClick={() =>
-                        setAddDocDialog((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                title: sug.title,
-                                description: prev.description || sug.desc,
-                              }
-                            : prev
-                        )
-                      }
-                      className="px-2.5 py-1 rounded-xl text-[11px] font-semibold bg-slate-50 hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 hover:border-blue-300 transition-colors cursor-pointer"
-                    >
-                      + {sug.title}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <RequirementPhaseSelect value={addDocDialog.phase} onChange={(phase) => setAddDocDialog({ ...addDocDialog, phase })} />
-              {/* Document Title */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
-                  <span>Document Title / Name <span className="text-red-500">*</span></span>
-                  <span className="text-[10px] text-slate-400 font-normal">e.g. Barangay Clearance, Police Clearance</span>
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Barangay Clearance"
-                  value={addDocDialog.title}
-                  onChange={(e) => setAddDocDialog({ ...addDocDialog, title: e.target.value })}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-hidden"
-                />
-              </div>
-
-              {/* Document Description */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
-                  <span>Description / Purpose</span>
-                  <span className="text-[10px] text-slate-400 font-normal">Brief summary of this document</span>
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Official clearance document from Barangay Hall for OJT compliance"
-                  value={addDocDialog.description}
-                  onChange={(e) => setAddDocDialog({ ...addDocDialog, description: e.target.value })}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-hidden"
-                />
-              </div>
-
-              {/* Notes for Instructor */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
-                  <span>Notes for OJT Instructor</span>
-                  <span className="text-[10px] text-slate-400 font-normal">Optional remarks or validity dates</span>
-                </label>
-                <textarea
-                  rows={2}
-                  placeholder="Remarks, issue date, or special details for your OJT instructor..."
-                  value={addDocDialog.notes}
-                  onChange={(e) => setAddDocDialog({ ...addDocDialog, notes: e.target.value })}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-hidden resize-none"
-                />
-              </div>
-
-              {/* File Attachment & Upload Section */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                    <Paperclip size={13} className="text-blue-600" />
-                    Attach Files ({addDocDialog.files.length})
-                  </span>
-                  <label
-                    htmlFor="add-modal-upload-input"
-                    className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
-                  >
-                    <Plus size={13} /> Select File(s)
-                  </label>
-                  <input
-                    type="file"
-                    multiple
-                    id="add-modal-upload-input"
-                    accept=".pdf,.doc,.docx,.docs,.jpg,.jpeg,.jfif,.png,.webp,.heic,image/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/octet-stream"
-                    onChange={(e) => {
-                      handleAddDialogAddFiles(e.target.files);
-                      e.target.value = '';
-                    }}
-                    className="hidden"
-                  />
-                </div>
-
-                {addDocDialog.files.length === 0 ? (
-                  <label
-                    htmlFor="add-modal-dropzone-input"
-                    className="w-full py-5 px-4 rounded-2xl border-2 border-dashed border-slate-200 hover:border-blue-400 bg-slate-50/70 hover:bg-blue-50/30 transition-all flex flex-col items-center justify-center text-center cursor-pointer group"
-                  >
-                    <Upload size={24} className="text-slate-400 group-hover:text-blue-600 mb-1 transition-colors" />
-                    <p className="text-xs font-bold text-slate-700 group-hover:text-blue-700">
-                      Click to choose files or drag & drop here
-                    </p>
-                    <p className="text-[10px] text-slate-400 mt-0.5">
-                      Supports Pictures (JPG, PNG, WEBP), PDF, Word (DOC, DOCX) up to 10MB
-                    </p>
-                    <input
-                      type="file"
-                      multiple
-                      id="add-modal-dropzone-input"
-                      accept=".pdf,.doc,.docx,.docs,.jpg,.jpeg,.jfif,.png,.webp,.heic,image/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/octet-stream"
-                      onChange={(e) => {
-                        handleAddDialogAddFiles(e.target.files);
-                        e.target.value = '';
-                      }}
-                      className="hidden"
-                    />
-                  </label>
-                ) : (
-                  <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
-                    {addDocDialog.files.map((fileItem, idx) => {
-                      const cat = getFileCategory(fileItem.name);
-                      return (
-                        <div
-                          key={fileItem.id || idx}
-                          className="p-2 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between gap-2"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="w-5 h-5 rounded-md bg-blue-100 text-blue-700 text-[10px] font-extrabold flex items-center justify-center shrink-0">
-                              {idx + 1}
-                            </span>
-                            <div className="min-w-0">
-                              <p className="font-semibold text-slate-800 truncate text-xs" title={fileItem.name}>
-                                {fileItem.name}
-                              </p>
-                              <span className="text-[10px] text-slate-400">
-                                {formatFileSize(fileItem.size)} • {cat === 'picture' ? 'Image' : cat === 'doc' ? 'Word' : 'PDF'}
-                              </span>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleAddDialogRemoveFile(idx)}
-                            className="p-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-                          >
-                            <X size={14} />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setAddDocDialog(null)}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={isAddingDoc || !addDocDialog.title.trim()}
-                  onClick={handleAddDocumentSubmit}
-                  className="px-5 py-2.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-md shadow-blue-200 inline-flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {isAddingDoc ? (
-                    <>
-                      <RefreshCw size={14} className="animate-spin" /> Saving Document...
-                    </>
-                  ) : (
-                    <>
-                      <CheckCircle size={14} />
-                      {addDocDialog.files.length > 0
-                        ? `Add & Upload ${addDocDialog.files.length} File${addDocDialog.files.length > 1 ? 's' : ''}`
-                        : 'Add Document Requirement'}
-                    </>
-                  )}
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
       {/* Edit / Update Existing Document Modal */}
       <AnimatePresence>
         {editDocDialog && (
@@ -3102,20 +2518,13 @@ export function Documents() {
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
                   <span>Document Title</span>
-                  {editDocDialog.isCustom ? (
-                    <span className="text-[10px] text-purple-600 font-bold">Custom Document (Editable)</span>
-                  ) : (
-                    <span className="text-[10px] text-slate-400">Institutional Requirement</span>
-                  )}
+                  <span className="text-[10px] text-slate-400">Institutional Requirement</span>
                 </label>
                 <input
                   type="text"
                   value={editDocDialog.title}
-                  disabled={!editDocDialog.isCustom}
-                  onChange={(e) => setEditDocDialog({ ...editDocDialog, title: e.target.value })}
-                  className={`w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold focus:ring-2 focus:ring-blue-500 outline-hidden ${
-                    !editDocDialog.isCustom ? 'bg-slate-100 text-slate-600 cursor-not-allowed' : 'bg-white'
-                  }`}
+                  disabled
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs bg-slate-100 text-slate-600 cursor-not-allowed"
                 />
               </div>
 
@@ -3303,7 +2712,7 @@ export function Documents() {
                   <button
                     type="button"
                     onClick={() => {
-                      const item = allDocRequirements.find((d) => d.key === previewDoc.key || d.id === previewDoc.key);
+                      const item = standardDocRequirements.find((d) => d.key === previewDoc.key || d.id === previewDoc.key);
                       if (item) {
                         setPreviewDoc(null);
                         openEditDocDialog(item);

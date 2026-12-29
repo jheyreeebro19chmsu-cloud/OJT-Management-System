@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ChevronDown, FileCheck, ClipboardList, GraduationCap, Plus } from 'lucide-react';
 import { requirementPhases, requirementPhase, type RequirementPhase } from '../data/requirementPhases';
 
@@ -76,5 +76,44 @@ export function RequirementGroups<T extends { phase?: RequirementPhase; targetRe
         );
       })}
     </div>
+  );
+}
+
+export function CompliancePhases<T extends { phase?: RequirementPhase; targetRequirementKey?: string }>({
+  standardCount, additional, renderAdditional, standard,
+}: {
+  standardCount: number;
+  additional: T[];
+  renderAdditional: (docs: T[]) => ReactNode;
+  standard: ReactNode;
+}) {
+  const [active, setActive] = useState<RequirementPhase>('pre');
+  const selected = additional.filter(doc => requirementPhase(doc) === active);
+  return (
+    <section className="space-y-3">
+      <div role="group" aria-label="Document phase" className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        {requirementPhases.map(({ id, label }) => {
+          const count = (id === 'pre' ? standardCount : 0) +
+            additional.filter(doc => requirementPhase(doc) === id).length;
+          const Icon = icons[id];
+          return (
+            <button key={id} type="button" aria-pressed={active === id} onClick={() => setActive(id)}
+              className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-3 text-left text-xs font-bold focus-visible:ring-2 focus-visible:ring-violet-500 ${
+                active === id ? 'border-violet-400 bg-violet-50 text-violet-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}>
+              <Icon size={16} className="shrink-0" />
+              <span className="flex-1">{label}</span>
+              <span className={`rounded-full px-2 py-0.5 ${tones[id]}`}>{count}</span>
+            </button>
+          );
+        })}
+      </div>
+      {active === 'pre' && standard}
+      {selected.length > 0 ? renderAdditional(selected) : active !== 'pre' && (
+        <p role="status" className="rounded-xl border border-dashed border-slate-300 p-5 text-center text-sm text-slate-600">
+          No requirements assigned for this phase.
+        </p>
+      )}
+    </section>
   );
 }
