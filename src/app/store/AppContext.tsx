@@ -1899,7 +1899,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
                     supabase.auth.signOut().catch(() => {});
                     toast.error('Your account was removed from the system. Please start a new registration.');
                     if (typeof window !== 'undefined' && window.location.pathname.startsWith('/trainee')) {
-                      window.location.replace('/trainee/register');
+                      window.location.replace('/register');
                     }
                   }
                 }
@@ -2412,7 +2412,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           supabase.auth.signOut().catch(() => {});
           toast.error('Your account has been removed from the system. Redirecting to registration...');
           if (typeof window !== 'undefined') {
-            window.location.replace('/trainee/register');
+            window.location.replace('/register');
           }
         }
       } else if (type === 'evaluation_updated' && Array.isArray(payload.evaluations)) {

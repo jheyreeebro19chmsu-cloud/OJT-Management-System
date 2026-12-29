@@ -1,4 +1,4 @@
-import { portals, type Portal } from '../utils/portals';
+import { authPath, portals, type Portal } from '../utils/portals';
 import { AcademicFields } from '../components/AcademicFields';
 import L from 'leaflet';
 import {
@@ -87,7 +87,7 @@ const stepsAdmin = ['Personal Info'];
 const stepsHTE = ['Company & Contact Info'];
 
 type LocationStatus = 'idle' | 'capturing' | 'captured' | 'denied' | 'error';
-type UserRole = 'trainee' | 'admin' | 'hte' | null;
+
 
 /**
  * Intelligently parse a full name into First Name, Middle Initial, and Last Name.
@@ -259,12 +259,11 @@ export function getVerifiedGoogleName(): string {
   return '';
 }
 
-export function Register({ portal }: { portal?: Portal } = {}) {
-  const fixedRole = portal ? portals[portal].role : null;
-  const loginPath = portal ? '/' + portal + '/login' : '/login';
+export function Register({ portal = 'trainee' }: { portal?: Portal } = {}) {
+  const role = portals[portal].role;
+  const loginPath = authPath(portal, 'login');
   const { registerEmployee, employees, hostSupervisors, geofenceZones, settings, addGeofenceZone, setCurrentUser } = useApp();
   const navigate = useNavigate();
-  const [role, setRole] = useState<UserRole>(fixedRole);
   const [step, setStep] = useState(0);
   const [attemptedNext, setAttemptedNext] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -488,7 +487,6 @@ export function Register({ portal }: { portal?: Portal } = {}) {
     givenName?: string,
     familyName?: string
   ) => {
-    setRole('admin');
     setStep(0);
     setOauthPending(true);
 
@@ -549,7 +547,6 @@ export function Register({ portal }: { portal?: Portal } = {}) {
     givenName?: string,
     familyName?: string
   ) => {
-    setRole('hte');
     setStep(0);
     setOauthPending(true);
 
@@ -625,49 +622,11 @@ export function Register({ portal }: { portal?: Portal } = {}) {
     }));
   };
 
-  const selectRole = (nextRole: UserRole) => {
-    if (oauthPending && (nextRole === 'admin' || nextRole === 'hte')) {
-      const oauthEmail = getVerifiedGoogleEmail() || localStorage.getItem('oauth_email') || sessionStorage.getItem('oauth_email') || form.email || '';
-      const oauthName = getVerifiedGoogleName() || localStorage.getItem('oauth_name') || form.name || [form.firstName, form.lastName].filter(Boolean).join(' ') || (nextRole === 'admin' ? 'OJT Instructor' : 'HTE Representative');
-      const oauthPhoto = localStorage.getItem('oauth_photo') || sessionStorage.getItem('oauth_photo') || googleAvatar || photo || '';
-
-      if (nextRole === 'admin') {
-        prefillInstructorGoogleData(
-          oauthName,
-          oauthEmail,
-          oauthPhoto,
-          localStorage.getItem('oauth_given_name') || '',
-          localStorage.getItem('oauth_family_name') || ''
-        );
-
-        return;
-      }
-
-      if (nextRole === 'hte') {
-        prefillHTEGoogleData(
-          oauthName,
-          oauthEmail,
-          oauthPhoto,
-          localStorage.getItem('oauth_given_name') || '',
-          localStorage.getItem('oauth_family_name') || ''
-        );
-
-        return;
-      }
-    }
-
-    setRole(nextRole);
-    setStep(0);
-    // store pending oauth role for Google sign-in flow
-    localStorage.setItem('pending_oauth_role', nextRole || '');
-  };
-
-  const handleGoogleRegister = async (targetRole?: UserRole) => {
-    if (googleLoading) return; // debounce: block re-entry while OAuth redirect is starting
-    const effectiveRole = targetRole || role || 'trainee';
-    localStorage.setItem('pending_oauth_role', effectiveRole);
+  const handleGoogleRegister = async () => {
+    if (googleLoading) return;
+    localStorage.setItem('pending_oauth_role', role);
     try {
-      sessionStorage.setItem('pending_oauth_role', effectiveRole);
+      sessionStorage.setItem('pending_oauth_role', role);
       sessionStorage.setItem('ojt_oauth_redirecting', '1');
       purgeStaleSupabaseAuth(true);
     } catch {}
@@ -721,9 +680,6 @@ export function Register({ portal }: { portal?: Portal } = {}) {
   // Detect OAuth prefill on mount (for HTE, Trainee, Instructor, or general OAuth registration)
   useEffect(() => {
     try {
-      const params = new URLSearchParams(window.location.search);
-      const h = fixedRole || params.get('h') || params.get('role');
-      const pending = h || localStorage.getItem('pending_oauth_role');
       const oauthEmail = localStorage.getItem('oauth_email');
       const oauthName = localStorage.getItem('oauth_name');
       const oauthGivenName = localStorage.getItem('oauth_given_name');
@@ -732,8 +688,8 @@ export function Register({ portal }: { portal?: Portal } = {}) {
 
       // Existing accounts are handled by the verified OAuth callback.
       // A cached email is only prefill data, never a session.
-      if (fixedRole && !oauthEmail) return;
-      if (pending === 'admin') {
+      if (!oauthEmail) return;
+      if (role === 'admin') {
         prefillInstructorGoogleData(
           oauthName || 'OJT Instructor',
           oauthEmail || '',
@@ -743,7 +699,7 @@ export function Register({ portal }: { portal?: Portal } = {}) {
         );
 
         return;
-      } else if (pending === 'hte') {
+      } else if (role === 'hte') {
         prefillHTEGoogleData(
           oauthName || 'HTE Representative',
           oauthEmail || '',
@@ -753,8 +709,6 @@ export function Register({ portal }: { portal?: Portal } = {}) {
         );
 
         return;
-      } else if (pending === 'trainee' || pending === 'employee') {
-        setRole('trainee');
       }
 
       if (oauthEmail || oauthName || oauthGivenName || oauthFamilyName) {
@@ -793,7 +747,7 @@ export function Register({ portal }: { portal?: Portal } = {}) {
     } catch {
       // ignore
     }
-  }, [fixedRole]);
+  }, [role]);
 
   // Automatically capture real-time GPS location for all roles (trainees, admin, hte)
   useEffect(() => {
@@ -1842,25 +1796,19 @@ export function Register({ portal }: { portal?: Portal } = {}) {
               if (step > 0) {
                 setStep((prev) => prev - 1);
                 setAttemptedNext(false);
-              } else if (role !== null && !fixedRole) {
-                setRole(null);
-                setStep(0);
-                setAttemptedNext(false);
               } else {
                 navigate(loginPath);
               }
             }}
             className="w-10 h-10 rounded-xl bg-white/10 hover:bg-white/20 active:scale-95 flex items-center justify-center text-blue-100 hover:text-white border border-white/20 transition-all shadow-sm shrink-0 cursor-pointer"
-            title={step > 0 ? 'Previous step' : role !== null && !fixedRole ? 'Back to role selection' : 'Back to login'}
+            title={step > 0 ? 'Previous step' : 'Back to login'}
             aria-label="Back"
           >
             <ArrowLeft size={18} />
           </button>
           <div>
             <h1 className="text-white font-bold text-lg">
-              {role === null
-                ? 'Select Registration Type'
-                : role === 'admin'
+              {role === 'admin'
                   ? 'OJT Instructor Registration'
                   : role === 'hte'
                     ? 'HTE Representative Registration'
@@ -1909,212 +1857,14 @@ export function Register({ portal }: { portal?: Portal } = {}) {
         {/* Card */}
         <div className="bg-white rounded-3xl shadow-2xl p-6">
           <AnimatePresence mode="wait">
-            {/* Role Selection Screen */}
-            {role === null && (
-              <motion.div
-                key="role-select"
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                className="space-y-4"
-              >
-                {/* Google Connected Banner */}
-                {oauthPending && (
-                  <div className="p-4 bg-gradient-to-r from-blue-50 via-indigo-50 to-blue-50 border border-blue-200/80 rounded-2xl flex items-center gap-3.5 shadow-sm">
-                    {googleAvatar || photo ? (
-                      <img
-                        src={googleAvatar || photo}
-                        alt="Google Avatar"
-                        className="w-12 h-12 rounded-full border-2 border-white shadow-sm shrink-0 object-cover"
-                      />
-                    ) : (
-                      <div className="w-12 h-12 rounded-full bg-blue-600 text-white font-bold flex items-center justify-center shrink-0">
-                        {form.firstName ? form.firstName[0] : 'G'}
-                      </div>
-                    )}
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-[10px] uppercase font-black tracking-wider bg-blue-600 text-white px-2 py-0.5 rounded-full">
-                          Google Account Connected
-                        </span>
-                      </div>
-                      <p className="font-bold text-gray-900 text-sm truncate mt-0.5">
-                        {form.name || [form.firstName, form.lastName].filter(Boolean).join(' ') || 'Google User'}
-                      </p>
-                      <p className="text-xs text-gray-500 font-mono truncate">{form.email}</p>
-                    </div>
-                  </div>
-                )}
-
-                <div className="text-center mb-4">
-                  <h2 className="font-bold text-gray-800 text-lg">
-                    {oauthPending ? 'Select Your Role to Continue' : 'Choose Your Role'}
-                  </h2>
-                  <p className="text-sm text-gray-500 mt-1">
-                    {oauthPending
-                      ? 'Choose how you will register with your Google account. Trainees require GPS geofencing & facial biometrics.'
-                      : 'Select your account role to begin registration'}
-                  </p>
-                </div>
-
-                {/* Role Option 1: Trainee */}
-                <div className="p-5 border-2 border-blue-200 rounded-2xl hover:border-blue-500 hover:bg-blue-50/40 transition-all text-left group bg-white shadow-xs">
-                  <div className="flex items-start gap-4">
-                    <div className="w-14 h-14 bg-blue-100 rounded-xl flex items-center justify-center group-hover:bg-blue-500 transition-colors shrink-0">
-                      <UserCircle size={28} className="text-blue-600 group-hover:text-white" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between gap-2 flex-wrap mb-1">
-                        <h3 className="font-bold text-gray-800 text-base">Trainee / Student</h3>
-                        <span className="text-[10px] font-black uppercase tracking-wider bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full border border-blue-200">
-                          Mandatory Geofence & Facial
-                        </span>
-                      </div>
-                      <p className="text-xs text-gray-500 leading-relaxed mb-3">
-                        Register as an OJT Trainee. Name and email are provided by Google, while high-accuracy GPS geofencing, complete Philippine address, school details, and live webcam facial biometrics are required.
-                      </p>
-                      <div className="flex items-center gap-2.5 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => selectRole('trainee')}
-                          className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm cursor-pointer flex items-center gap-1.5"
-                        >
-                          <span>{oauthPending ? 'Continue as Trainee' : 'Register as Trainee'}</span>
-                          <ArrowRight size={13} />
-                        </button>
-                        {!oauthPending && (
-                          <button
-                            type="button"
-                            onClick={() => handleGoogleRegister('trainee')}
-                            disabled={googleLoading}
-                            className="px-3 py-2 bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 rounded-xl text-xs font-semibold transition-all shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
-                          >
-                            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24">
-                              <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                              <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                              <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                              <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-                            </svg>
-                            <span>With Google</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Role Option 2: Instructor */}
-                <div className="p-5 border-2 border-purple-200 rounded-2xl hover:border-purple-500 hover:bg-purple-50/40 transition-all text-left group bg-white shadow-xs">
-                  <div className="flex items-start gap-4">
-                    <div className="w-14 h-14 bg-purple-100 rounded-xl flex items-center justify-center group-hover:bg-purple-500 transition-colors shrink-0">
-                      <ShieldCheck size={28} className="text-purple-600 group-hover:text-white" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between gap-2 flex-wrap mb-1">
-                        <h3 className="font-bold text-gray-800 text-base">OJT Instructor / Faculty</h3>
-                        <span className="text-[10px] font-black uppercase tracking-wider bg-purple-100 text-purple-800 px-2 py-0.5 rounded-full border border-purple-200">
-                          Supervisor
-                        </span>
-                      </div>
-                      <p className="text-xs text-gray-500 leading-relaxed mb-3">
-                        Register as an OJT Instructor or faculty supervisor. Manage student attendance, verify geofence locations, review documents, and configure course evaluations.
-                      </p>
-                      <div className="flex items-center gap-2.5 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => selectRole('admin')}
-                          className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm cursor-pointer flex items-center gap-1.5"
-                        >
-                          <span>{oauthPending ? 'Continue as Instructor' : 'Register as Instructor'}</span>
-                          <ArrowRight size={13} />
-                        </button>
-                        {!oauthPending && (
-                          <button
-                            type="button"
-                            onClick={() => handleGoogleRegister('admin')}
-                            disabled={googleLoading}
-                            className="px-3 py-2 bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 rounded-xl text-xs font-semibold transition-all shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
-                          >
-                            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24">
-                              <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                              <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                              <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                              <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-                            </svg>
-                            <span>With Google</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Role Option 3: HTE */}
-                <div className="p-5 border-2 border-emerald-200 rounded-2xl hover:border-emerald-500 hover:bg-emerald-50/40 transition-all text-left group bg-white shadow-xs">
-                  <div className="flex items-start gap-4">
-                    <div className="w-14 h-14 bg-emerald-100 rounded-xl flex items-center justify-center group-hover:bg-emerald-500 transition-colors shrink-0">
-                      <Building size={28} className="text-emerald-600 group-hover:text-white" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between gap-2 flex-wrap mb-1">
-                        <h3 className="font-bold text-gray-800 text-base">Host Training Establishment (HTE)</h3>
-                        <span className="text-[10px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full border border-emerald-200">
-                          Industry Partner
-                        </span>
-                      </div>
-                      <p className="text-xs text-gray-500 leading-relaxed mb-3">
-                        Register as an HTE representative or company supervisor. Monitor trainee workplace hours, review daily time logs, and submit performance evaluations.
-                      </p>
-                      <div className="flex items-center gap-2.5 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => selectRole('hte')}
-                          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm cursor-pointer flex items-center gap-1.5"
-                        >
-                          <span>{oauthPending ? 'Continue as HTE' : 'Register as HTE'}</span>
-                          <ArrowRight size={13} />
-                        </button>
-                        {!oauthPending && (
-                          <button
-                            type="button"
-                            onClick={() => handleGoogleRegister('hte')}
-                            disabled={googleLoading}
-                            className="px-3 py-2 bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 rounded-xl text-xs font-semibold transition-all shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
-                          >
-                            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24">
-                              <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                              <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                              <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                              <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-                            </svg>
-                            <span>With Google</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-6 pt-4 border-t border-gray-100">
-                  <p className="text-center text-xs text-gray-400">
-                    Already have an account?{' '}
-                    <Link to="/" className="text-blue-600 hover:text-blue-800 font-medium">
-                      Sign in here
-                    </Link>
-                  </p>
-                </div>
-              </motion.div>
-            )}
-
             {/* Step 0: Personal Info (Trainee/Admin) or Company Details (HTE) */}
-            {role !== null && step === 0 && (
+            {step === 0 && (
               <motion.div
                 key="step0"
                 initial={{ opacity: 0, x: 20 }}
                 animate={{ opacity: 1, x: 0 }}
                 exit={{ opacity: 0, x: -20 }}
               >
-                {/* Header Role Bar with Switch Role option */}
                 <div className="flex items-center justify-between gap-3 mb-4 pb-3 border-b border-gray-100 flex-wrap">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="text-xs font-semibold text-gray-500">Registering as:</span>
@@ -2129,14 +1879,17 @@ export function Register({ portal }: { portal?: Portal } = {}) {
                     </span>
 
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => { if (fixedRole) navigate('/'); else { setRole(null); setStep(0); } }}
-                    className="text-xs text-blue-600 hover:text-blue-800 font-semibold flex items-center gap-1 hover:underline cursor-pointer ml-auto"
-                  >
-                    <ArrowLeft size={12} /> {fixedRole ? 'Change portal' : 'Switch Role'}
-                  </button>
+                  <Link to={loginPath} className="text-xs text-blue-700 font-semibold hover:underline">
+                    Back to sign in
+                  </Link>
                 </div>
+
+                {!oauthPending && (
+                  <button type="button" disabled={googleLoading} onClick={handleGoogleRegister}
+                    className="mb-4 w-full rounded-xl border border-blue-200 bg-blue-50 py-3 text-sm font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-60">
+                    {googleLoading ? 'Connecting…' : 'Register with Google as ' + portals[portal].title}
+                  </button>
+                )}
 
                 {role === 'admin' && oauthPending && (
                   <div className="mb-4 p-3.5 bg-gradient-to-r from-purple-50 to-indigo-50 border border-purple-200 rounded-2xl text-purple-900 text-xs flex items-start gap-2.5 shadow-xs animate-in fade-in">

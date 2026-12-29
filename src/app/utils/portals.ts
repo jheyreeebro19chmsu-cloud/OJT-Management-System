@@ -38,3 +38,7 @@ export function portalHome(portal: Portal, last: string | null) {
       /^\/(login|register)(?:[/?#]|$)/i.test(path.slice(root.length))) return root;
   return path;
 }
+
+export function authPath(portal: Portal, page: 'login' | 'register') {
+  return portal === 'trainee' ? '/' + page : '/' + portal + '/' + page;
+}

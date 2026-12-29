@@ -1,4 +1,4 @@
-import { PortalChooser, PortalGuard, LegacyPortal } from './components/Portals';
+import { PortalFallback, PortalGuard, LegacyPortal } from './components/Portals';
 import { portalNames } from './utils/portals';
 import React from 'react';
 import { createBrowserRouter, isRouteErrorResponse, useRouteError, Navigate } from 'react-router-dom';
@@ -235,14 +235,14 @@ function withSuspense(Component: React.ComponentType) {
 }
 
 export const router = createBrowserRouter([
+  ...['/', '/login'].map(path => ({
+    path,
+    element: React.createElement(Login, { portal: 'trainee' }),
+    errorElement: routeErrorElement,
+  })),
   {
-    path: '/',
-    element: React.createElement(() => {
-      const { search, hash } = window.location;
-      return /[?#&](code|access_token|error|error_description)=/.test(search + hash)
-        ? React.createElement(Login)
-        : React.createElement(PortalChooser);
-    }),
+    path: '/register',
+    element: withSuspense(() => React.createElement(Register, { portal: 'trainee' })),
     errorElement: routeErrorElement,
   },
   ...portalNames.flatMap(portal => [
@@ -264,16 +264,6 @@ export const router = createBrowserRouter([
   {
     path: '/app/*',
     element: React.createElement(LegacyPortal),
-    errorElement: routeErrorElement,
-  },
-  {
-    path: '/login',
-    element: React.createElement(Login),
-    errorElement: routeErrorElement,
-  },
-  {
-    path: '/register',
-    element: withSuspense(Register),
     errorElement: routeErrorElement,
   },
   {
@@ -352,6 +342,6 @@ export const router = createBrowserRouter([
   },
   {
     path: '*',
-    element: React.createElement(PortalChooser, { restore: false }),
+    element: React.createElement(PortalFallback),
   },
 ]);

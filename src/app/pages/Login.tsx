@@ -1,4 +1,4 @@
-import { portals, portalHome, sessionPortal, type Portal } from '../utils/portals';
+import { authPath, portals, portalHome, sessionPortal, type Portal } from '../utils/portals';
 import { Clock, Eye, EyeOff, LogIn, AlertCircle, KeyRound, Mail, ArrowLeft, CheckCircle2, Lock, RefreshCw, GraduationCap, UserCheck, Building2, X, Sparkles, ChevronRight, Check, ShieldCheck } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import React, { useState, useEffect } from 'react';
@@ -94,8 +94,8 @@ function isOtpCodeValid(
   return false;
 }
 
-export function Login({ portal }: { portal?: Portal } = {}) {
-  const entry = portal && portals[portal];
+export function Login({ portal = 'trainee' }: { portal?: Portal } = {}) {
+  const entry = portals[portal];
   const { login, setPasswordForEmail, currentUser, employees } = useApp();
   const navigate = useNavigate();
 
@@ -319,7 +319,7 @@ export function Login({ portal }: { portal?: Portal } = {}) {
       if (shouldRedirectToRegister) {
         toast.info('Account not found in the system. Please complete a new registration.');
         setLoading(false);
-        navigate(portal ? '/' + portal + '/register' : '/trainee/register');
+        navigate(authPath(portal, 'register'));
         return;
       }
       setError(detailedError || 'Wrong credentials. Invalid email or password. Please try again.');
@@ -615,8 +615,8 @@ export function Login({ portal }: { portal?: Portal } = {}) {
           </div>
         )}
         <div className="bg-white/95 backdrop-blur-2xl rounded-3xl shadow-[0_25px_60px_-15px_rgba(0,0,0,0.6)] ring-1 ring-black/5 p-7 border border-white">
-          <h2 className="text-gray-900 font-extrabold text-xl mb-1">{entry ? entry.title + ' Portal' : 'Welcome back'}</h2>
-          <p className="text-gray-500 text-sm mb-6">{entry ? entry.description : 'Sign in to your account'}</p>
+          <h2 className="text-gray-900 font-extrabold text-xl mb-1">{entry.title + ' Portal'}</h2>
+          <p className="text-gray-500 text-sm mb-6">{entry.description}</p>
 
           {error && (
             <motion.div
@@ -700,17 +700,13 @@ export function Login({ portal }: { portal?: Portal } = {}) {
             </div>
           </div>
 
-          {/* Direct Role Google Buttons */}
-          <div className="space-y-2.5">
-            {/* Continue as Trainee */}
-            {(!entry || entry.role === 'trainee') && (
             <button
               type="button"
-              onClick={() => handleGoogleSignInWithRole('trainee')}
+              onClick={() => handleGoogleSignInWithRole(entry.role)}
               disabled={googleLoading || loading}
               className="w-full flex items-center justify-center gap-3 py-3 px-4 border border-blue-200 bg-blue-50/40 hover:bg-blue-50 hover:border-blue-400 rounded-xl font-bold text-blue-800 transition-all shadow-xs disabled:opacity-70 disabled:cursor-not-allowed cursor-pointer text-sm"
             >
-              {googleLoading && loadingRole === 'trainee' ? (
+              {googleLoading && loadingRole === entry.role ? (
                 <div className="w-4 h-4 border-2 border-blue-600/30 border-t-blue-600 rounded-full animate-spin" />
               ) : (
                 <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
@@ -720,64 +716,15 @@ export function Login({ portal }: { portal?: Portal } = {}) {
                   <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
                 </svg>
               )}
-              <span>Continue as Trainee</span>
+              <span>Continue as {entry.title}</span>
             </button>
-            )}
-
-            {/* Continue as Instructor */}
-            {(!entry || entry.role === 'admin') && (
-            <button
-              type="button"
-              onClick={() => handleGoogleSignInWithRole('admin')}
-              disabled={googleLoading || loading}
-              className="w-full flex items-center justify-center gap-3 py-3 px-4 border border-purple-200 bg-purple-50/40 hover:bg-purple-50 hover:border-purple-400 rounded-xl font-bold text-purple-800 transition-all shadow-xs disabled:opacity-70 disabled:cursor-not-allowed cursor-pointer text-sm"
-            >
-              {googleLoading && loadingRole === 'admin' ? (
-                <div className="w-4 h-4 border-2 border-purple-600/30 border-t-purple-600 rounded-full animate-spin" />
-              ) : (
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
-                  <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                  <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                  <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                  <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-                </svg>
-              )}
-              <span>Continue as Instructor</span>
-            </button>
-            )}
-
-            {/* Continue as HTE */}
-            {(!entry || entry.role === 'hte') && (
-            <button
-              type="button"
-              onClick={() => handleGoogleSignInWithRole('hte')}
-              disabled={googleLoading || loading}
-              className="w-full flex items-center justify-center gap-3 py-3 px-4 border border-emerald-200 bg-emerald-50/40 hover:bg-emerald-50 hover:border-emerald-400 rounded-xl font-bold text-emerald-800 transition-all shadow-xs disabled:opacity-70 disabled:cursor-not-allowed cursor-pointer text-sm"
-            >
-              {googleLoading && loadingRole === 'hte' ? (
-                <div className="w-4 h-4 border-2 border-emerald-600/30 border-t-emerald-600 rounded-full animate-spin" />
-              ) : (
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
-                  <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                  <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                  <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                  <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-                </svg>
-              )}
-              <span>Continue as HTE</span>
-            </button>
-            )}
-          </div>
 
           <div className="mt-6 pt-5 border-t border-gray-100">
             <p className="text-center text-sm text-gray-600">
               New user?{' '}
-              <Link to={portal ? "/" + portal + "/register" : "/register"} className="text-blue-600 font-bold hover:text-blue-800 transition-colors">
+              <Link to={authPath(portal, 'register')} className="text-blue-600 font-bold hover:text-blue-800 transition-colors">
                 Create an account
               </Link>
-            </p>
-            <p className="text-center text-xs text-gray-400 mt-2.5">
-              <Link to="/" className="font-semibold text-blue-700 hover:underline">Choose another portal</Link>
             </p>
             <div className="mt-3 text-center">
               <button

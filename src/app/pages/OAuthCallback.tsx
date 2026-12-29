@@ -1,4 +1,4 @@
-import { accountRole } from '../utils/portals';
+import { accountRole, authPath, sessionPortal } from '../utils/portals';
 import React, { useEffect, useState, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { AlertCircle, ArrowLeft, CheckCircle2, RefreshCw } from 'lucide-react';
@@ -30,8 +30,8 @@ export default function OAuthCallback() {
       const searchParams = new URLSearchParams(window.location.search);
       const targetRole =
         searchParams.get('role') ||
-        localStorage.getItem('pending_oauth_role') ||
         sessionStorage.getItem('pending_oauth_role') ||
+        localStorage.getItem('pending_oauth_role') ||
         'trainee';
       localStorage.setItem('pending_oauth_role', targetRole);
       try {
@@ -138,8 +138,8 @@ export default function OAuthCallback() {
 
         const urlRole = (searchParams.get('role') || hashParams.get('role') || '').trim().toLowerCase();
         const storedRole = (
-          localStorage.getItem('pending_oauth_role') ||
           sessionStorage.getItem('pending_oauth_role') ||
+          localStorage.getItem('pending_oauth_role') ||
           ''
         ).trim().toLowerCase();
         const pendingRole = urlRole || storedRole;
@@ -543,7 +543,7 @@ export default function OAuthCallback() {
         sessionStorage.setItem('oauth_pending', 'true');
         sessionStorage.setItem('oauth_is_google', 'true');
 
-        navigate('/trainee/register', { replace: true });
+        navigate('/register', { replace: true });
       } catch (err: any) {
         console.error('OAuth callback processing error:', err);
         clearTimeout(watchdogTimer);
@@ -580,7 +580,7 @@ export default function OAuthCallback() {
               <span>{retrying ? 'Connecting...' : 'Try Again with Google'}</span>
             </button>
             <Link
-              to="/login"
+              to={authPath(sessionPortal(sessionStorage.getItem('pending_oauth_role') || localStorage.getItem('pending_oauth_role') || '') || 'trainee', 'login')}
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold rounded-xl text-xs transition-colors shadow-md"
             >
               <ArrowLeft size={14} />

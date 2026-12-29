@@ -93,7 +93,7 @@ export function EmployeeLayout() {
 
   useEffect(() => {
     if (!currentUser) {
-      navigate('/trainee/login', { replace: true });
+      navigate('/login', { replace: true });
     } else if (currentUser.role === 'admin') {
       navigate('/instructor', { replace: true });
     } else if (currentUser.role === 'hte' || currentUser.role === 'host') {
@@ -131,7 +131,7 @@ export function EmployeeLayout() {
             }
           } catch {}
           logout();
-          navigate('/trainee/register', { replace: true });
+          navigate('/register', { replace: true });
         }
       } catch {
         // Network/dev offline — skip check
@@ -160,7 +160,7 @@ export function EmployeeLayout() {
 
   const confirmLogout = () => {
     logout();
-    navigate('/trainee/login', { replace: true });
+    navigate('/login', { replace: true });
   };
 
   const avatarUrl = employee?.photo || currentUser?.photo || '';

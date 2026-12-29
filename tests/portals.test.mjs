@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { buildSync } from 'esbuild';
+import { readFileSync } from 'node:fs';
+import { buildSync, transformSync } from 'esbuild';
 import { createElement as h } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { StaticRouter, matchRoutes } from 'react-router-dom';
-import { accountRole, canonicalPath, portalHome, sessionPortal } from '../src/app/utils/portals.ts';
+import { authPath, portals, accountRole, canonicalPath, portalHome, sessionPortal } from '../src/app/utils/portals.ts';
 
 const require = createRequire(import.meta.url);
 let currentUser = null;
@@ -22,14 +23,13 @@ new Function('module', 'require', build.outputFiles[0].text)(mod, id => {
   if (id.startsWith('./')) return new Proxy({}, { get: () => () => null });
   return require(id);
 });
-const { router, PortalChooser, PortalGuard, LegacyPortal } = mod.exports;
+const { router, PortalGuard, LegacyPortal } = mod.exports;
 const accounts = { instructor: 'admin', hte: 'host', trainee: 'employee' };
 
 test('each portal has a login, registration, guarded dashboard and matching navigation', () => {
   currentUser = null;
-  const html = renderToStaticMarkup(h(StaticRouter, { location: '/' }, h(PortalChooser)));
+
   for (const portal of Object.keys(accounts)) {
-    assert.ok(html.includes('href="/' + portal + '/login"'));
     for (const page of ['login', 'register']) {
       const path = '/' + portal + '/' + page;
       assert.equal(matchRoutes(router, path).at(-1).route.path, path);
@@ -47,7 +47,7 @@ test('guards block signed-out, unknown and other roles before layout rendering',
       currentUser = active ? { role: active } : null;
       const result = PortalGuard({ portal, children: 'private' });
       if (active === role) assert.equal(result.props.children, 'private');
-      else assert.equal(result.props.to, sessionPortal(active) ? '/' + sessionPortal(active) : '/' + portal + '/login');
+      else assert.equal(result.props.to, sessionPortal(active) ? '/' + sessionPortal(active) : authPath(portal, 'login'));
     }
   }
   currentUser = null;
@@ -70,5 +70,34 @@ test('legacy links retain filters, and session restore stays inside the signed-i
   assert.equal(portalHome('instructor', '/admin/employees?tab=pending'), '/instructor/employees?tab=pending');
   for (const path of ['/admin/reports', '/trainee/login', '/trainee/../hte', '/trainee/register', '//other.org']) {
     assert.equal(portalHome('trainee', path), '/trainee');
+  }
+});
+
+function renderLogin(path) {
+  const { code } = transformSync(readFileSync('src/app/pages/Login.tsx', 'utf8'), {
+    loader: 'tsx', format: 'cjs', jsx: 'automatic',
+  });
+  const page = { exports: {} };
+  new Function('module', 'require', code)(page, id => {
+    if (id.endsWith('/store/AppContext')) return { useApp: () => ({ currentUser: null, employees: [] }) };
+    if (id.endsWith('/utils/portals')) return { portals, authPath, portalHome, sessionPortal };
+    if (id.startsWith('.')) return {};
+    return require(id);
+  });
+  const route = matchRoutes(router, path).at(-1).route;
+  return renderToStaticMarkup(h(StaticRouter, { location: path }, h(page.exports.Login, route.element.props)));
+}
+
+test('main domain offers only trainee login and registration, including old trainee URLs', () => {
+  for (const path of ['/', '/login', '/trainee/login', '/instructor/login', '/hte/login']) {
+    const portal = path.startsWith('/instructor') ? 'instructor' : path.startsWith('/hte') ? 'hte' : 'trainee';
+    const html = renderLogin(path);
+    assert.deepEqual(html.match(/Continue as (Trainee|Instructor|HTE)/g), ['Continue as ' + portals[portal].title]);
+    assert.ok(html.includes('href="' + authPath(portal, 'register') + '"'));
+    assert.ok(!html.includes('Choose another portal'));
+  }
+  for (const [path, portal] of [['/register', 'trainee'], ['/trainee/register', 'trainee'], ['/instructor/register', 'instructor'], ['/hte/register', 'hte']]) {
+    const wrapper = matchRoutes(router, path).at(-1).route.element.props.children;
+    assert.equal(wrapper.type().props.portal, portal);
   }
 });
