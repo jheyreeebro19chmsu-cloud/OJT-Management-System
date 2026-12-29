@@ -915,7 +915,7 @@ export function Dashboard() {
               </div>
             </div>
             <Link
-              to="/admin/documents"
+              to="/instructor/documents"
               className="mt-2 text-[11px] font-bold text-violet-700 hover:text-violet-900 flex items-center gap-1 transition-colors"
             >
               Monitor Documents →
@@ -972,7 +972,7 @@ export function Dashboard() {
                 </div>
               </div>
               <Link
-                to="/admin/employees?tab=pending"
+                to="/instructor/employees?tab=pending"
                 className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold rounded-full shadow-xs self-start sm:self-auto transition-colors"
               >
                 {pendingApps.length} Pending Approval →
@@ -1032,7 +1032,7 @@ export function Dashboard() {
                     <div className="flex items-center gap-1.5 pt-2 border-t border-gray-100">
                       <button
                         type="button"
-                        onClick={() => navigate(`/admin/employees?tab=pending&review=${encodeURIComponent(app.id)}`)}
+                        onClick={() => navigate(`/instructor/employees?tab=pending&review=${encodeURIComponent(app.id)}`)}
                         className="flex-1 py-1.5 px-2 bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-bold rounded-lg transition-colors shadow-xs cursor-pointer text-center inline-flex items-center justify-center gap-1"
                         title="View submitted documents or approve and deploy the trainee"
                       >
@@ -1237,7 +1237,7 @@ export function Dashboard() {
               </p>
             </div>
             <Link
-              to="/admin/documents"
+              to="/instructor/documents"
               className="inline-flex items-center gap-1.5 px-4 py-2 bg-violet-600 hover:bg-violet-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-violet-200 self-start sm:self-auto"
             >
               Open Document Hub ({adminDocStats.pending})
@@ -1272,7 +1272,7 @@ export function Dashboard() {
                   <div className="pt-3 mt-2 border-t border-gray-100 flex items-center justify-between">
                     <span className="text-[10px] text-gray-500">{sub.employee.course || 'OJT Student'}</span>
                     <Link
-                      to={`/admin/documents`}
+                      to={`/instructor/documents`}
                       className="text-xs font-bold text-violet-600 hover:text-violet-800 flex items-center gap-1"
                     >
                       Review →
@@ -1783,7 +1783,7 @@ export function Dashboard() {
                           type="button"
                           onClick={() => {
                             setSelectedStudentForModal(null);
-                            navigate(`/admin/employees`);
+                            navigate(`/instructor/employees`);
                           }}
                           className="text-blue-600 font-bold hover:underline cursor-pointer"
                         >
@@ -1846,7 +1846,7 @@ export function Dashboard() {
                       type="button"
                       onClick={() => {
                         setSelectedStudentForModal(null);
-                        navigate('/admin/host-feedback');
+                        navigate('/instructor/host-feedback');
                       }}
                       className="px-4 py-2 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-xl text-xs font-bold transition-all border border-blue-200/60 flex items-center gap-1.5 cursor-pointer"
                     >
@@ -1921,7 +1921,7 @@ export function Dashboard() {
             {activeAnnouncements.length > 3 && (
               <p className="text-xs text-center text-gray-400">+{activeAnnouncements.length - 3} more announcements</p>
             )}
-            <Link to="/app/announcements" className="block text-xs text-center text-blue-600 font-medium">
+            <Link to="/trainee/announcements" className="block text-xs text-center text-blue-600 font-medium">
               Open announcements, notices, and updates
             </Link>
           </motion.div>
@@ -2295,7 +2295,7 @@ export function Dashboard() {
               </div>
 
               <Link
-                to="/app/documents"
+                to="/trainee/documents"
                 className="px-5 py-3 rounded-2xl bg-violet-600 hover:bg-violet-700 text-white font-bold text-xs sm:text-sm shadow-md shadow-violet-500/20 flex items-center gap-2 self-start sm:self-center shrink-0 transition-all"
               >
                 <FileCheck size={16} />
@@ -2390,7 +2390,7 @@ export function Dashboard() {
 
             return (
               <Link
-                to="/app/time-record"
+                to="/trainee/time-record"
                 className={`group relative isolate block overflow-hidden rounded-3xl p-5 sm:p-6 text-white shadow-xl ring-4 active:scale-[0.99] transition-all duration-200 ${
                   isLate
                     ? 'bg-gradient-to-r from-amber-600 via-orange-600 to-amber-700 hover:from-amber-700 hover:to-orange-800 shadow-amber-500/25 ring-amber-500/20'
@@ -2442,7 +2442,7 @@ export function Dashboard() {
           // All 4 punches completed state
           return (
             <Link
-              to="/app/records"
+              to="/trainee/records"
               className="group relative block overflow-hidden rounded-3xl p-5 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white shadow-lg shadow-emerald-500/20 transition-all"
             >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -2558,7 +2558,7 @@ export function Dashboard() {
               {isAllDocsPassed ? 'All mandatory OJT documents are complete.' : `Upload or manage all ${totalRequired} OJT documents in the document center.`}
             </span>
             <Link
-              to="/app/documents"
+              to="/trainee/documents"
               className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-xl transition-all"
             >
               <span>Manage OJT Documents</span>
@@ -2692,7 +2692,7 @@ export function Dashboard() {
                     Evaluated by {traineeEvaluation.evaluatedBy}
                   </span>
                   <Link
-                    to="/app/evaluation"
+                    to="/trainee/evaluation"
                     className="font-bold text-blue-600 hover:text-blue-800 flex items-center gap-1 cursor-pointer"
                   >
                     Open OJT Questionnaire <ChevronRight size={13} />
@@ -2702,7 +2702,7 @@ export function Dashboard() {
                 <div className="pt-2 border-t border-slate-200/60 flex items-center justify-between text-xs text-slate-400">
                   <span className="text-[11px]">View your evaluation form and details.</span>
                   <Link
-                    to="/app/evaluation"
+                    to="/trainee/evaluation"
                     className="font-bold text-blue-600 hover:text-blue-800 flex items-center gap-1 cursor-pointer"
                   >
                     View Questionnaire <ChevronRight size={13} />
@@ -2805,7 +2805,7 @@ export function Dashboard() {
                 </p>
               </div>
             </div>
-            <Link to="/app/records" className="text-xs text-blue-600 hover:text-blue-800 font-bold flex items-center gap-1">
+            <Link to="/trainee/records" className="text-xs text-blue-600 hover:text-blue-800 font-bold flex items-center gap-1">
               <span>View all</span>
               <ChevronRight size={14} />
             </Link>

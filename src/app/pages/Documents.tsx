@@ -2300,7 +2300,7 @@ export function Documents() {
         <div>
           <div className="flex items-center gap-2 mb-1">
             <Link
-              to="/app"
+              to="/trainee"
               className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-800 transition-colors"
             >
               <ArrowLeft size={14} /> Back to Dashboard

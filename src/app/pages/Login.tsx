@@ -1,3 +1,4 @@
+import { portals, portalHome, sessionPortal, type Portal } from '../utils/portals';
 import { Clock, Eye, EyeOff, LogIn, AlertCircle, KeyRound, Mail, ArrowLeft, CheckCircle2, Lock, RefreshCw, GraduationCap, UserCheck, Building2, X, Sparkles, ChevronRight, Check, ShieldCheck } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import React, { useState, useEffect } from 'react';
@@ -93,32 +94,15 @@ function isOtpCodeValid(
   return false;
 }
 
-export function Login() {
+export function Login({ portal }: { portal?: Portal } = {}) {
+  const entry = portal && portals[portal];
   const { login, setPasswordForEmail, currentUser, employees } = useApp();
   const navigate = useNavigate();
 
   // Instant redirect if user is already logged in, restoring their last active page on refresh
   useEffect(() => {
-    if (currentUser) {
-      const lastRoute = typeof window !== 'undefined' ? sessionStorage.getItem('last_active_route') : null;
-      const role = (currentUser.role || (currentUser as any).position || '').toLowerCase();
-      const isInstructorOrAdmin = role === 'admin' || role.includes('instructor') || role.includes('coordinator');
-      const isHte = role === 'hte' || role === 'host';
-      const allowedPrefix = isInstructorOrAdmin ? '/admin' : isHte ? '/hte' : '/app';
-
-      if (lastRoute && lastRoute.startsWith(allowedPrefix) && !lastRoute.startsWith('/login')) {
-        navigate(lastRoute, { replace: true });
-        return;
-      }
-
-      if (isInstructorOrAdmin) {
-        navigate('/admin', { replace: true });
-      } else if (isHte) {
-        navigate('/hte', { replace: true });
-      } else {
-        navigate('/app', { replace: true });
-      }
-    }
+    const active = sessionPortal(currentUser?.role);
+    if (active) navigate(portalHome(active, sessionStorage.getItem('last_active_route')), { replace: true });
   }, [currentUser, navigate]);
 
   const [email, setEmail] = useState('');
@@ -164,7 +148,7 @@ export function Login() {
           ? window.location.origin
           : 'https://chmsuojtmis.site';
 
-      preloadRoute(targetRole === 'admin' ? '/admin' : targetRole === 'hte' ? '/hte' : '/app');
+      preloadRoute(targetRole === 'admin' ? '/instructor' : targetRole === 'hte' ? '/hte' : '/trainee');
 
       // Jump directly to pre-resolved `https://accounts.google.com/o/oauth2/v2/auth?...` (0ms if prefetched, or fast hedged retry)
       const targetGoogleUrl = await resolveFastGoogleOAuthUrl(redirectOrigin);
@@ -315,11 +299,11 @@ export function Login() {
       }
 
       if (user.role === 'admin') {
-        navigate('/admin');
+        navigate('/instructor');
       } else if (user.role === 'hte' || user.role === 'host') {
         navigate('/hte');
       } else {
-        navigate('/app');
+        navigate('/trainee');
       }
     } else {
       let detailedError = '';
@@ -335,7 +319,7 @@ export function Login() {
       if (shouldRedirectToRegister) {
         toast.info('Account not found in the system. Please complete a new registration.');
         setLoading(false);
-        navigate('/register?role=trainee');
+        navigate(portal ? '/' + portal + '/register' : '/trainee/register');
         return;
       }
       setError(detailedError || 'Wrong credentials. Invalid email or password. Please try again.');
@@ -631,8 +615,8 @@ export function Login() {
           </div>
         )}
         <div className="bg-white/95 backdrop-blur-2xl rounded-3xl shadow-[0_25px_60px_-15px_rgba(0,0,0,0.6)] ring-1 ring-black/5 p-7 border border-white">
-          <h2 className="text-gray-900 font-extrabold text-xl mb-1">Welcome back</h2>
-          <p className="text-gray-500 text-sm mb-6">Sign in to your account</p>
+          <h2 className="text-gray-900 font-extrabold text-xl mb-1">{entry ? entry.title + ' Portal' : 'Welcome back'}</h2>
+          <p className="text-gray-500 text-sm mb-6">{entry ? entry.description : 'Sign in to your account'}</p>
 
           {error && (
             <motion.div
@@ -719,6 +703,7 @@ export function Login() {
           {/* Direct Role Google Buttons */}
           <div className="space-y-2.5">
             {/* Continue as Trainee */}
+            {(!entry || entry.role === 'trainee') && (
             <button
               type="button"
               onClick={() => handleGoogleSignInWithRole('trainee')}
@@ -737,8 +722,10 @@ export function Login() {
               )}
               <span>Continue as Trainee</span>
             </button>
+            )}
 
             {/* Continue as Instructor */}
+            {(!entry || entry.role === 'admin') && (
             <button
               type="button"
               onClick={() => handleGoogleSignInWithRole('admin')}
@@ -757,8 +744,10 @@ export function Login() {
               )}
               <span>Continue as Instructor</span>
             </button>
+            )}
 
             {/* Continue as HTE */}
+            {(!entry || entry.role === 'hte') && (
             <button
               type="button"
               onClick={() => handleGoogleSignInWithRole('hte')}
@@ -777,17 +766,18 @@ export function Login() {
               )}
               <span>Continue as HTE</span>
             </button>
+            )}
           </div>
 
           <div className="mt-6 pt-5 border-t border-gray-100">
             <p className="text-center text-sm text-gray-600">
               New user?{' '}
-              <Link to="/register" className="text-blue-600 font-bold hover:text-blue-800 transition-colors">
+              <Link to={portal ? "/" + portal + "/register" : "/register"} className="text-blue-600 font-bold hover:text-blue-800 transition-colors">
                 Create an account
               </Link>
             </p>
             <p className="text-center text-xs text-gray-400 mt-2.5">
-              Host supervisor? Sign in with your host account to access the feedback portal.
+              <Link to="/" className="font-semibold text-blue-700 hover:underline">Choose another portal</Link>
             </p>
             <div className="mt-3 text-center">
               <button

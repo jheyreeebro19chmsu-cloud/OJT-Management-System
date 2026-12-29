@@ -33,18 +33,18 @@ import { preloadRoute, preloadAllAdminRoutes } from '../routes';
 
 
 const navItems = [
-  { to: '/admin', label: 'Dashboard', icon: LayoutDashboard, end: true },
-  { to: '/admin/employees', label: 'OJT/Records', icon: Users, end: false },
-  { to: '/admin/documents', label: 'Documents', icon: FileCheck, end: false },
-  { to: '/admin/monitoring-report', label: 'Monitoring Report', icon: ClipboardCheck, end: false },
-  { to: '/admin/geofence', label: 'Geofence Zones', icon: MapPin, end: false },
-  { to: '/admin/evaluations', label: 'Evaluations', icon: Star, end: false },
-  { to: '/admin/host-feedback', label: 'Host Feedback', icon: MessageSquare, end: false },
-  { to: '/admin/announcements', label: 'Announcements', icon: Megaphone, end: false },
-  { to: '/admin/academic-years', label: 'Academic Year', icon: Calendar, end: false },
-  { to: '/admin/reports', label: 'Reports', icon: BarChart2, end: false },
-  { to: '/admin/settings', label: 'Settings', icon: Settings, end: false },
-  { to: '/admin/profile', label: 'Profile', icon: User, end: false },
+  { to: '/instructor', label: 'Dashboard', icon: LayoutDashboard, end: true },
+  { to: '/instructor/employees', label: 'OJT/Records', icon: Users, end: false },
+  { to: '/instructor/documents', label: 'Documents', icon: FileCheck, end: false },
+  { to: '/instructor/monitoring-report', label: 'Monitoring Report', icon: ClipboardCheck, end: false },
+  { to: '/instructor/geofence', label: 'Geofence Zones', icon: MapPin, end: false },
+  { to: '/instructor/evaluations', label: 'Evaluations', icon: Star, end: false },
+  { to: '/instructor/host-feedback', label: 'Host Feedback', icon: MessageSquare, end: false },
+  { to: '/instructor/announcements', label: 'Announcements', icon: Megaphone, end: false },
+  { to: '/instructor/academic-years', label: 'Academic Year', icon: Calendar, end: false },
+  { to: '/instructor/reports', label: 'Reports', icon: BarChart2, end: false },
+  { to: '/instructor/settings', label: 'Settings', icon: Settings, end: false },
+  { to: '/instructor/profile', label: 'Profile', icon: User, end: false },
 ];
 
 export function AdminLayout() {
@@ -53,7 +53,7 @@ export function AdminLayout() {
   const location = useLocation();
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && location.pathname.startsWith('/admin')) {
+    if (typeof window !== 'undefined' && location.pathname.startsWith('/instructor')) {
       try {
         sessionStorage.setItem('last_active_route', location.pathname + location.search);
       } catch {}
@@ -66,9 +66,9 @@ export function AdminLayout() {
 
   useEffect(() => {
     if (!currentUser) {
-      navigate('/login', { replace: true });
+      navigate('/instructor/login', { replace: true });
     } else if (currentUser.role === 'employee' || (currentUser as any).role === 'trainee') {
-      navigate('/app', { replace: true });
+      navigate('/trainee', { replace: true });
     } else if (currentUser.role === 'hte' || currentUser.role === 'host') {
       navigate('/hte', { replace: true });
     }
@@ -160,7 +160,7 @@ export function AdminLayout() {
 
   const confirmLogout = () => {
     logout();
-    navigate('/login', { replace: true });
+    navigate('/instructor/login', { replace: true });
   };
 
   const unreadAnn = announcements.filter((a) => {
@@ -392,7 +392,7 @@ export function AdminLayout() {
               <Menu size={22} />
             </button>
             <div className="flex-1 flex items-center gap-3">
-              <NavLink to="/admin" className="text-gray-800 font-semibold text-sm sm:text-base hover:text-blue-900 transition-colors">
+              <NavLink to="/instructor" className="text-gray-800 font-semibold text-sm sm:text-base hover:text-blue-900 transition-colors">
                 CHMSU OJT System — Instructor
               </NavLink>
             </div>

@@ -59,7 +59,7 @@ export function AdminGeofence() {
     if (!currentUser) return;
     const role = (currentUser.role || (currentUser as any).position || '').toLowerCase();
     if (role === 'employee' || role === 'trainee' || role.includes('trainee') || role.includes('student')) {
-      navigate('/app', { replace: true });
+      navigate('/trainee', { replace: true });
     }
   }, [currentUser, navigate]);
 

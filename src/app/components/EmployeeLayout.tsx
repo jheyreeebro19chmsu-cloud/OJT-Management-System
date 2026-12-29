@@ -17,15 +17,15 @@ import { isTraineeEnrolledAndDeployed, hasRealUploadedDocFile } from '../utils/h
 
 
 const navItems = [
-  { to: '/app', label: 'Home', icon: Home, end: true },
-  { to: '/app/time-record', label: 'Time Record', icon: Clock, end: false, isTimeNav: true },
-  { to: '/app/records', label: 'Records', icon: FileText, end: false },
-  { to: '/app/documents', label: 'OJT Documents', icon: FileCheck, end: false, isDocNav: true },
-  { to: '/app/monitoring-report', label: 'Monitoring Report', icon: ClipboardCheck, end: false },
-  { to: '/app/evaluation', label: 'OJT Questionnaire', icon: Award, end: false, isEvalNav: true },
-  { to: '/app/announcements', label: 'Announcements', icon: Bell, end: false, isAnnounceNav: true },
-  { to: '/app/settings', label: 'Settings', icon: Settings, end: false },
-  { to: '/app/profile', label: 'Profile', icon: User, end: false },
+  { to: '/trainee', label: 'Home', icon: Home, end: true },
+  { to: '/trainee/time-record', label: 'Time Record', icon: Clock, end: false, isTimeNav: true },
+  { to: '/trainee/records', label: 'Records', icon: FileText, end: false },
+  { to: '/trainee/documents', label: 'OJT Documents', icon: FileCheck, end: false, isDocNav: true },
+  { to: '/trainee/monitoring-report', label: 'Monitoring Report', icon: ClipboardCheck, end: false },
+  { to: '/trainee/evaluation', label: 'OJT Questionnaire', icon: Award, end: false, isEvalNav: true },
+  { to: '/trainee/announcements', label: 'Announcements', icon: Bell, end: false, isAnnounceNav: true },
+  { to: '/trainee/settings', label: 'Settings', icon: Settings, end: false },
+  { to: '/trainee/profile', label: 'Profile', icon: User, end: false },
 ];
 
 export function EmployeeLayout() {
@@ -34,7 +34,7 @@ export function EmployeeLayout() {
   const location = useLocation();
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && location.pathname.startsWith('/app')) {
+    if (typeof window !== 'undefined' && location.pathname.startsWith('/trainee')) {
       try {
         sessionStorage.setItem('last_active_route', location.pathname + location.search);
       } catch {}
@@ -93,9 +93,9 @@ export function EmployeeLayout() {
 
   useEffect(() => {
     if (!currentUser) {
-      navigate('/login', { replace: true });
+      navigate('/trainee/login', { replace: true });
     } else if (currentUser.role === 'admin') {
-      navigate('/admin', { replace: true });
+      navigate('/instructor', { replace: true });
     } else if (currentUser.role === 'hte' || currentUser.role === 'host') {
       navigate('/hte', { replace: true });
     }
@@ -131,7 +131,7 @@ export function EmployeeLayout() {
             }
           } catch {}
           logout();
-          navigate('/register?role=trainee', { replace: true });
+          navigate('/trainee/register', { replace: true });
         }
       } catch {
         // Network/dev offline — skip check
@@ -160,7 +160,7 @@ export function EmployeeLayout() {
 
   const confirmLogout = () => {
     logout();
-    navigate('/login', { replace: true });
+    navigate('/trainee/login', { replace: true });
   };
 
   const avatarUrl = employee?.photo || currentUser?.photo || '';
@@ -201,7 +201,7 @@ export function EmployeeLayout() {
       <div className="p-5 border-b border-[#0E1D35] bg-[#0E1D35]/40">
         <div className="flex items-center justify-between">
           <NavLink
-            to="/app"
+            to="/trainee"
             onClick={() => isMobile && setSidebarOpen(false)}
             className="flex items-center gap-3 hover:opacity-90 transition-opacity"
           >
@@ -397,7 +397,7 @@ export function EmployeeLayout() {
                 )}
               </button>
 
-              <NavLink to="/app" className="flex items-center gap-2.5 hover:opacity-95 transition-opacity">
+              <NavLink to="/trainee" className="flex items-center gap-2.5 hover:opacity-95 transition-opacity">
                 <div className="w-8 h-8 bg-white rounded-full p-0.5 shadow flex items-center justify-center shrink-0">
                   <img src="/chmsu-logo.png" alt="CHMSU Logo" className="w-full h-full object-contain rounded-full" />
                 </div>

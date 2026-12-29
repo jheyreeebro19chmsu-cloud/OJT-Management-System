@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { buildSync } from 'esbuild';
 
 const bundle = buildSync({
-  stdin: { contents: "export * from './src/app/utils/dtrHistory'; export * from './src/app/utils/geo'; export * from './src/app/utils/ojtAttendanceSummary';", resolveDir: process.cwd() },
+  stdin: { contents: "export * from './src/app/utils/traineeAttendanceReport'; export * from './src/app/utils/dtrHistory'; export * from './src/app/utils/geo'; export * from './src/app/utils/ojtAttendanceSummary';", resolveDir: process.cwd() },
   bundle: true, platform: 'node', format: 'esm', write: false,
 });
-const { withDtrHistory, consolidateTraineeAttendance, sumRenderedHours, calculate4SlotMinutes, calculate4SlotHours, parseTimeToMinutes } =
+const { traineeAttendanceReport, withDtrHistory, consolidateTraineeAttendance, sumRenderedHours, calculate4SlotMinutes, calculate4SlotHours, parseTimeToMinutes } =
   await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
 
 const day = (date, fields) => ({ id: 'rec-' + date, employeeId: 'qa', date, ...fields });
@@ -113,4 +113,33 @@ test('older history replaces overlapping cache entries and preserves today', () 
   const merged = withDtrHistory([cached,current],[recorded]);
   assert.equal(merged.length,2);
   assert.equal(summary(merged).cumulativeHours,4.25);
+});
+
+test('trainee badges use individual year totals even when the selected month has no logs', () => {
+  const trainees = [
+    { id: 'qa', employeeId: 'student-1', userId: 'auth-a', email: 'a@example.test' },
+    { id: 'qb', employeeId: 'student-2' },
+  ];
+  const records = [
+    day('2026-02-01', { employeeId: 'auth-a', timeIn: '08:00', timeOut: '17:00' }),
+    day('2026-02-01', { employeeId: 'student-1', timeIn: '08:00', timeOut: '17:00' }),
+    day('2026-02-01', { employeeId: 'student-2', timeIn: '08:20', timeOut: '17:00' }),
+    day('2026-02-02', { employeeId: 'A@EXAMPLE.TEST', timeIn: '08:30', timeOut: '17:00' }),
+    day('2026-02-03', { timeIn: '08:00', approvalStatus: 'disapproved' }),
+    day('2025-03-05', { timeIn: '08:00', academicYear: '2024-2025' }),
+  ];
+  const sheets = [
+    sheet({ 1: { hours: 8 }, 3: { hours: 8 }, 4: { amArrival: '08:00', amDeparture: '12:00' } }),
+    { ...sheet({ 6: { hours: 8 } }), academicYear: '2024-2025', year: 2025 },
+  ];
+  const report = month => traineeAttendanceReport(trainees, records, sheets, '2025-2026', month);
+  const [first, second] = report('2026-03');
+  assert.equal(first.monthRecs.length, 0);
+  assert.equal(first.selected, undefined);
+  assert.deepEqual([first.summary.presentCount, first.summary.lateCount], [2, 1]);
+  assert.deepEqual([second.summary.presentCount, second.summary.lateCount], [0, 1]);
+  const [feb] = report('2026-02');
+  assert.deepEqual([feb.selected.presentCount, feb.selected.lateCount], [2, 1]);
+  assert.equal(feb.disapproved.length, 1);
+  assert.equal(report('all')[0].monthRecs.length, 3);
 });

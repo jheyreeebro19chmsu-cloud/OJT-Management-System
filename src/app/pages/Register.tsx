@@ -1,3 +1,4 @@
+import { portals, type Portal } from '../utils/portals';
 import { AcademicFields } from '../components/AcademicFields';
 import L from 'leaflet';
 import {
@@ -258,10 +259,12 @@ export function getVerifiedGoogleName(): string {
   return '';
 }
 
-export function Register() {
-  const { registerEmployee, updateEmployee, employees, hostSupervisors, geofenceZones, settings, addGeofenceZone, setCurrentUser } = useApp();
+export function Register({ portal }: { portal?: Portal } = {}) {
+  const fixedRole = portal ? portals[portal].role : null;
+  const loginPath = portal ? '/' + portal + '/login' : '/login';
+  const { registerEmployee, employees, hostSupervisors, geofenceZones, settings, addGeofenceZone, setCurrentUser } = useApp();
   const navigate = useNavigate();
-  const [role, setRole] = useState<UserRole>(null);
+  const [role, setRole] = useState<UserRole>(fixedRole);
   const [step, setStep] = useState(0);
   const [attemptedNext, setAttemptedNext] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -706,7 +709,7 @@ export function Register() {
     // Instructor registration no longer shows a QR/enrollment screen —
     // go straight to login (which leads to the dashboard) like every other role.
     if (registrationComplete && role === 'admin') {
-      navigate('/admin');
+      navigate('/instructor');
     } else if (registrationComplete && role === 'hte') {
       navigate('/hte');
     }
@@ -719,83 +722,18 @@ export function Register() {
   useEffect(() => {
     try {
       const params = new URLSearchParams(window.location.search);
-      const h = params.get('h') || params.get('role');
-      const pending = localStorage.getItem('pending_oauth_role') as UserRole;
+      const h = fixedRole || params.get('h') || params.get('role');
+      const pending = h || localStorage.getItem('pending_oauth_role');
       const oauthEmail = localStorage.getItem('oauth_email');
       const oauthName = localStorage.getItem('oauth_name');
       const oauthGivenName = localStorage.getItem('oauth_given_name');
       const oauthFamilyName = localStorage.getItem('oauth_family_name');
       const oauthPhoto = localStorage.getItem('oauth_photo');
 
-      // 1. Check if user with this OAuth email ALREADY exists in the system -> direct sign in
-      if (oauthEmail) {
-        const cleanOauthEmail = oauthEmail.trim().toLowerCase();
-        const existingEmp = employees.find((e) => (e.email || '').trim().toLowerCase() === cleanOauthEmail);
-        const existingHost = hostSupervisors.find((hs) => (hs.email || '').trim().toLowerCase() === cleanOauthEmail);
-
-        if (existingEmp) {
-          const isInst =
-            existingEmp.role === 'admin' ||
-            existingEmp.position?.toLowerCase().includes('instructor') ||
-            existingEmp.position?.toLowerCase().includes('admin');
-          const isHte =
-            existingEmp.role === 'hte' ||
-            existingEmp.position?.toLowerCase().includes('hte');
-          const userRole: AuthUser['role'] = isInst ? 'admin' : isHte ? 'hte' : 'employee';
-          const resolvedUser: AuthUser = {
-            id: existingEmp.id,
-            name: existingEmp.name,
-            email: existingEmp.email,
-            role: userRole,
-            photo: existingEmp.photo || oauthPhoto || '',
-            employeeId: existingEmp.employeeId || existingEmp.id,
-            faceRegistered: Boolean(existingEmp.faceRegistered),
-          };
-          setCurrentUser(resolvedUser);
-          localStorage.setItem('ojt_user', JSON.stringify(resolvedUser));
-          localStorage.setItem('ojt_current_user', JSON.stringify(resolvedUser));
-          if (userRole === 'hte') localStorage.setItem('ojt_hte_user', JSON.stringify(resolvedUser));
-          localStorage.removeItem('pending_oauth_role');
-          localStorage.removeItem('oauth_email');
-          localStorage.removeItem('oauth_name');
-          localStorage.removeItem('oauth_given_name');
-          localStorage.removeItem('oauth_family_name');
-          localStorage.removeItem('oauth_photo');
-          localStorage.removeItem('oauth_user_id');
-          toast.success(`Welcome back, ${existingEmp.name}! Signing you in...`);
-          navigate(userRole === 'admin' ? '/admin' : userRole === 'hte' ? '/hte' : '/app', { replace: true });
-          return;
-        }
-
-        if (existingHost) {
-          const resolvedHost: AuthUser = {
-            id: existingHost.id,
-            name: existingHost.name,
-            email: existingHost.email,
-            role: 'hte',
-            photo: oauthPhoto || '',
-            employeeId: existingHost.employeeId || existingHost.id,
-            faceRegistered: false,
-          };
-          setCurrentUser(resolvedHost);
-          localStorage.setItem('ojt_user', JSON.stringify(resolvedHost));
-          localStorage.setItem('ojt_hte_user', JSON.stringify(resolvedHost));
-          localStorage.setItem('ojt_current_user', JSON.stringify(resolvedHost));
-          localStorage.removeItem('pending_oauth_role');
-          localStorage.removeItem('oauth_email');
-          localStorage.removeItem('oauth_name');
-          localStorage.removeItem('oauth_given_name');
-          localStorage.removeItem('oauth_family_name');
-          localStorage.removeItem('oauth_photo');
-          localStorage.removeItem('oauth_user_id');
-          toast.success(`Welcome back, ${existingHost.name}! Signing you in...`);
-          navigate('/hte', { replace: true });
-          return;
-        }
-      }
-
-      // 2. New Instructor Registration: Pre-fill all required information directly and be ready to create account
-      if (h === 'admin' || pending === 'admin') {
+      // Existing accounts are handled by the verified OAuth callback.
+      // A cached email is only prefill data, never a session.
+      if (fixedRole && !oauthEmail) return;
+      if (pending === 'admin') {
         prefillInstructorGoogleData(
           oauthName || 'OJT Instructor',
           oauthEmail || '',
@@ -805,7 +743,7 @@ export function Register() {
         );
 
         return;
-      } else if (h === 'hte' || pending === 'hte') {
+      } else if (pending === 'hte') {
         prefillHTEGoogleData(
           oauthName || 'HTE Representative',
           oauthEmail || '',
@@ -815,7 +753,7 @@ export function Register() {
         );
 
         return;
-      } else if (h === 'trainee' || pending === 'trainee' || (pending as any) === 'employee') {
+      } else if (pending === 'trainee' || pending === 'employee') {
         setRole('trainee');
       }
 
@@ -855,7 +793,7 @@ export function Register() {
     } catch {
       // ignore
     }
-  }, [employees, hostSupervisors, navigate, setCurrentUser]);
+  }, [fixedRole]);
 
   // Automatically capture real-time GPS location for all roles (trainees, admin, hte)
   useEffect(() => {
@@ -1414,151 +1352,10 @@ export function Register() {
 
     if (!result.success) {
       const msg = result.message || '';
-      // If email already exists or cloud database notice, ensure the record is preserved and completed locally
-      if (
-        msg.toLowerCase().includes('already registered') ||
-        msg.toLowerCase().includes('already in use') ||
-        msg.toLowerCase().includes('user already exists') ||
-        msg.toLowerCase().includes('database') ||
-        msg.toLowerCase().includes('supabase') ||
-        msg.toLowerCase().includes('constraint') ||
-        msg.toLowerCase().includes('duplicate') ||
-        msg.toLowerCase().includes('failed to save')
-      ) {
-        try {
-          const emailToFind = (form.email || form.username || '').toLowerCase();
-          const existing = employees.find((e) => e.email.toLowerCase() === emailToFind);
-          const empToUpdateId = existing ? existing.id : empId;
-          const updatedPayload: any = {
-            id: empToUpdateId,
-            academicYear: existing?.academicYear || settings.activeAcademicYear,
-            employeeId: form.employeeId || (existing?.employeeId ? (role === 'hte' && existing.employeeId.startsWith('OJT-') ? existing.employeeId.replace(/^OJT-/, 'HTE-') : existing.employeeId) : empId),
-            name: composedName,
-            firstName: form.firstName,
-            lastName: form.lastName,
-            middleInitial: form.middleInitial,
-            email: form.email,
-            department: form.department,
-            position: role === 'admin' ? 'OJT Instructor' : role === 'hte' ? 'HTE Representative' : 'OJT Trainee',
-            companyName: role === 'hte' ? form.companyName : (role === 'admin' ? 'Carlos Hilado Memorial State University' : 'Pending Admin Assignment'),
-            supervisorName: role === 'hte' ? (form.supervisorName || form.contactPerson) : (role === 'admin' ? 'College Dean' : 'Pending Admin Assignment'),
-            companyAddress: form.companyAddress,
-            contactPerson: form.contactPerson,
-            contactPhone: form.contactPhone,
-            phone: form.contactPhone,
-            telephone: form.contactPhone,
-            schoolName: form.schoolName,
-            ...(role !== 'trainee' && { campus: form.campus }),
-            course: role === 'trainee' ? form.course.trim() : '',
-            section: role === 'trainee' ? form.section.trim() : undefined,
-            startDate: form.startDate,
-            endDate: form.endDate,
-            requiredHours:
-              role === 'admin' || role === 'hte'
-                ? 0
-                : role === 'trainee'
-                  ? getAcademicYearRequiredHours(existing?.academicYear || effectiveAcademicYear, effectiveAcademicYearHours)
-                  : Number(form.requiredHours) > 0
-                    ? Number(form.requiredHours)
-                    : TRAINEE_REQUIRED_HOURS,
-            address: residentialAddress,
-            residentialAddress: residentialAddress,
-            street: form.street || undefined,
-            barangay: (form.barangay === 'other' ? form.barangayManual : form.barangay) || undefined,
-            city: form.city || undefined,
-            province: form.province || undefined,
-            registrationLocation: registrationLocation || undefined,
-            registrationAddress: computedRegistrationAddress,
-            photo:
-              role === 'trainee'
-                ? uploadedFaceUrl || photo || (existing?.faceRegistered ? existing.photo : undefined)
-                : photo || googleAvatar || (existing ? existing.photo : undefined),
-            faceRegistered: faceRegistered || (existing ? existing.faceRegistered : false),
-            ...(faceDescriptor && faceDescriptor.length === 128
-              ? { faceDescriptor }
-              : existing?.faceDescriptor
-              ? { faceDescriptor: existing.faceDescriptor }
-              : {}),
-            active: role !== 'trainee',
-            approvalStatus: role === 'trainee' ? 'pending' : 'approved',
-            applicationStatus: role === 'trainee' ? 'pending' : 'approved',
-            submittedDocuments: role === 'trainee' && hasAnyDocs ? documents : (existing ? existing.submittedDocuments : undefined),
-            documentsPassed: role === 'trainee' ? (existing?.documentsPassed === true && existing?.documentsStatus === 'passed' && uploadedDocsCount === docKeys.length) : (existing ? existing.documentsPassed : true),
-            documentsStatus: role === 'trainee' ? (existing?.documentsPassed === true && existing?.documentsStatus === 'passed' && uploadedDocsCount === docKeys.length ? 'passed' : (uploadedDocsCount === docKeys.length ? 'submitted' : hasAnyDocs ? 'partial' : 'pending')) : (existing ? existing.documentsStatus : 'passed'),
-          };
-
-          // Write to Supabase database (with offline fallback)
-          try {
-            await createEmployeeDb(updatedPayload);
-          } catch (dbErr) {
-            console.warn('[Offline Mode] Cloud write notice during repair, saved locally:', dbErr);
-          }
-          if (existing) {
-            updateEmployee(existing.id, updatedPayload);
-          } else {
-            registerEmployee({ ...updatedPayload, password: effectivePassword });
-          }
-
-          const hasCoords = (role === 'admin') || (role === 'hte' && Boolean(registrationLocation?.lat && registrationLocation?.lng));
-          if (hasCoords) {
-            try {
-              const zoneName = role === 'admin' ? `${composedName} - Official Station` : `${composedName} - ${form.companyName || 'HTE Workplace'}`;
-              const zoneAddr = role === 'admin'
-                ? campusInfo.address
-                : computedRegistrationAddress || `${registrationLocation?.lat.toFixed(6)}, ${registrationLocation?.lng.toFixed(6)}`;
-              addGeofenceZone({
-                id: `personal-${empToUpdateId}`,
-                name: zoneName,
-                address: zoneAddr,
-                lat: role === 'admin' ? campusInfo.lat : registrationLocation!.lat,
-                lng: role === 'admin' ? campusInfo.lng : registrationLocation!.lng,
-                radius: role === 'admin' ? campusInfo.radius : 100,
-                active: true,
-                academicYear: settings.activeAcademicYear,
-                employeeId: empToUpdateId,
-                photo: photo || (existing ? existing.photo : undefined),
-                userType: role === 'admin' ? 'instructor' : 'hte',
-              });
-            } catch (zoneErr) {
-              console.warn('Geofence zone repair registration notice:', zoneErr);
-            }
-          }
-
-          const isInstructor = role === 'admin';
-          const isHte = role === 'hte';
-          const userRole: AuthUser['role'] = isInstructor ? 'admin' : isHte ? 'hte' : 'employee';
-          const resolvedUser: AuthUser = {
-            id: empToUpdateId,
-            name: composedName,
-            email: form.email,
-            role: userRole,
-            photo: photo || (existing ? existing.photo : undefined),
-            employeeId: updatedPayload.employeeId || empId,
-            faceRegistered: faceRegistered || (existing ? existing.faceRegistered : false),
-          };
-
-          setCurrentUser(resolvedUser);
-          localStorage.setItem('ojt_user', JSON.stringify(resolvedUser));
-          localStorage.setItem('ojt_current_user', JSON.stringify(resolvedUser));
-          if (isHte) {
-            localStorage.setItem('ojt_hte_user', JSON.stringify(resolvedUser));
-            localStorage.setItem('ojt_hte_company', form.companyName || 'Concentrix');
-          }
-
-          setRegisteredUser(resolvedUser);
-          setRegistrationComplete(true);
-          setIsSubmitting(false);
-          toast.success('Registration completed! Profile updated.');
-          return;
-        } catch (repairErr: any) {
-          console.error('Failed to update registration record in database:', repairErr);
-          toast.error(`Registration notice: ${repairErr?.message || 'Error'}`);
-          setIsSubmitting(false);
-          return;
-        }
-      }
-
-      toast.error(msg || 'Registration failed. Please check your inputs.');
+      // A failed registration must never update an existing profile or start a session.
+      const message = msg || 'Registration failed. Please check your inputs.';
+      setSubmitError(message);
+      toast.error(message);
       setIsSubmitting(false);
       return;
     }
@@ -1892,7 +1689,7 @@ export function Register() {
   if (registrationComplete) {
     const isInstructor = role === 'admin';
     const isHte = role === 'hte';
-    const targetDashboard = isInstructor ? '/admin' : isHte ? '/hte' : '/app';
+    const targetDashboard = isInstructor ? '/instructor' : isHte ? '/hte' : '/trainee';
     const instructorQrData = JSON.stringify({
       type: 'instructor_enrollment',
       instructorId: registeredInstructorId || registeredUser?.employeeId || form.email,
@@ -1982,7 +1779,7 @@ export function Register() {
                 type="button"
                 onClick={() => {
                   toast.success('Opening OJT Documents so you can upload your required credentials...');
-                  navigate('/app/documents');
+                  navigate('/trainee/documents');
                 }}
                 className="w-full py-3.5 bg-violet-600 hover:bg-violet-700 active:scale-[0.99] text-white rounded-xl text-sm font-bold shadow-lg shadow-violet-500/25 transition-all flex items-center justify-center gap-2 cursor-pointer"
               >
@@ -2005,7 +1802,7 @@ export function Register() {
             <button
               type="button"
               onClick={() => {
-                navigate('/login');
+                navigate(loginPath);
               }}
               className="w-full py-3 bg-gray-100 hover:bg-gray-200 active:scale-[0.99] text-gray-700 rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2 border border-gray-200 cursor-pointer"
             >
@@ -2045,16 +1842,16 @@ export function Register() {
               if (step > 0) {
                 setStep((prev) => prev - 1);
                 setAttemptedNext(false);
-              } else if (role !== null) {
+              } else if (role !== null && !fixedRole) {
                 setRole(null);
                 setStep(0);
                 setAttemptedNext(false);
               } else {
-                navigate('/login');
+                navigate(loginPath);
               }
             }}
             className="w-10 h-10 rounded-xl bg-white/10 hover:bg-white/20 active:scale-95 flex items-center justify-center text-blue-100 hover:text-white border border-white/20 transition-all shadow-sm shrink-0 cursor-pointer"
-            title={step > 0 ? 'Previous step' : role !== null ? 'Back to role selection' : 'Back to login'}
+            title={step > 0 ? 'Previous step' : role !== null && !fixedRole ? 'Back to role selection' : 'Back to login'}
             aria-label="Back"
           >
             <ArrowLeft size={18} />
@@ -2334,10 +2131,10 @@ export function Register() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => { setRole(null); setStep(0); }}
+                    onClick={() => { if (fixedRole) navigate('/'); else { setRole(null); setStep(0); } }}
                     className="text-xs text-blue-600 hover:text-blue-800 font-semibold flex items-center gap-1 hover:underline cursor-pointer ml-auto"
                   >
-                    <ArrowLeft size={12} /> Switch Role
+                    <ArrowLeft size={12} /> {fixedRole ? 'Change portal' : 'Switch Role'}
                   </button>
                 </div>
 

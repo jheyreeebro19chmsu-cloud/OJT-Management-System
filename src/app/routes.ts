@@ -1,3 +1,5 @@
+import { PortalChooser, PortalGuard, LegacyPortal } from './components/Portals';
+import { portalNames } from './utils/portals';
 import React from 'react';
 import { createBrowserRouter, isRouteErrorResponse, useRouteError, Navigate } from 'react-router-dom';
 
@@ -91,24 +93,24 @@ const AdminMonitoringReport = lazyWithRetry(() => import('./pages/admin/AdminMon
 const MonitoringReport = lazyWithRetry(() => import('./pages/MonitoringReport').then(m => ({ default: m.MonitoringReport })), 'MonitoringReport');
 
 const routeLoaders: Record<string, () => Promise<any>> = {
-  '/app': () => import('./pages/Dashboard'),
-  '/app/dashboard': () => import('./pages/Dashboard'),
+  '/trainee': () => import('./pages/Dashboard'),
+  '/trainee/dashboard': () => import('./pages/Dashboard'),
   '/register': () => import('./pages/Register'),
-  '/admin': () => import('./pages/admin/AdminDashboard'),
-  '/admin/dashboard': () => import('./pages/admin/AdminDashboard'),
-  '/admin/employees': () => import('./pages/admin/AdminEmployees'),
-  '/admin/documents': () => import('./pages/admin/AdminEmployees'),
-  '/admin/records': () => import('./pages/admin/AdminEmployees'),
-  '/admin/geofence': () => import('./pages/admin/AdminGeofence'),
-  '/admin/reports': () => import('./pages/admin/AdminReports'),
-  '/admin/evaluations': () => import('./pages/admin/AdminEvaluations'),
-  '/admin/host-feedback': () => import('./pages/admin/AdminHostFeedback'),
-  '/admin/announcements': () => import('./pages/admin/AdminAnnouncements'),
-  '/admin/academic-years': () => import('./pages/admin/AcademicYearManagement'),
-  '/admin/settings': () => import('./pages/admin/AdminSettings'),
-  '/admin/monitoring-report': () => import('./pages/admin/AdminMonitoringReport'),
-  '/app/monitoring-report': () => import('./pages/MonitoringReport'),
-  '/admin/profile': () => import('./pages/AccountProfile'),
+  '/instructor': () => import('./pages/admin/AdminDashboard'),
+  '/instructor/dashboard': () => import('./pages/admin/AdminDashboard'),
+  '/instructor/employees': () => import('./pages/admin/AdminEmployees'),
+  '/instructor/documents': () => import('./pages/admin/AdminEmployees'),
+  '/instructor/records': () => import('./pages/admin/AdminEmployees'),
+  '/instructor/geofence': () => import('./pages/admin/AdminGeofence'),
+  '/instructor/reports': () => import('./pages/admin/AdminReports'),
+  '/instructor/evaluations': () => import('./pages/admin/AdminEvaluations'),
+  '/instructor/host-feedback': () => import('./pages/admin/AdminHostFeedback'),
+  '/instructor/announcements': () => import('./pages/admin/AdminAnnouncements'),
+  '/instructor/academic-years': () => import('./pages/admin/AcademicYearManagement'),
+  '/instructor/settings': () => import('./pages/admin/AdminSettings'),
+  '/instructor/monitoring-report': () => import('./pages/admin/AdminMonitoringReport'),
+  '/trainee/monitoring-report': () => import('./pages/MonitoringReport'),
+  '/instructor/profile': () => import('./pages/AccountProfile'),
   '/hte': () => import('./pages/HTEDashboard'),
   '/hte/dashboard': () => import('./pages/HTEDashboard'),
   '/hte/trainees': () => import('./pages/HTETrainees'),
@@ -128,17 +130,17 @@ export function preloadRoute(path: string) {
 
 export function preloadAllAdminRoutes() {
   const adminPaths = [
-    '/admin/employees',
-    '/admin/documents',
-    '/admin/reports',
-    '/admin/geofence',
-    '/admin/evaluations',
-    '/admin/host-feedback',
-    '/admin/announcements',
-    '/admin/academic-years',
-    '/admin/monitoring-report',
-    '/admin/settings',
-    '/admin/profile',
+    '/instructor/employees',
+    '/instructor/documents',
+    '/instructor/reports',
+    '/instructor/geofence',
+    '/instructor/evaluations',
+    '/instructor/host-feedback',
+    '/instructor/announcements',
+    '/instructor/academic-years',
+    '/instructor/monitoring-report',
+    '/instructor/settings',
+    '/instructor/profile',
   ];
   for (const path of adminPaths) {
     preloadRoute(path);
@@ -178,7 +180,7 @@ function RouteErrorFallback() {
             onClick: () => {
               if (typeof window !== 'undefined') {
                 const p = window.location.pathname;
-                const dest = p.startsWith('/admin') ? '/admin' : p.startsWith('/hte') ? '/hte' : '/app';
+                const dest = p.startsWith('/instructor') ? '/instructor' : p.startsWith('/hte') ? '/hte' : '/trainee';
                 window.location.href = dest;
               }
             },
@@ -235,7 +237,33 @@ function withSuspense(Component: React.ComponentType) {
 export const router = createBrowserRouter([
   {
     path: '/',
-    element: React.createElement(Login),
+    element: React.createElement(() => {
+      const { search, hash } = window.location;
+      return /[?#&](code|access_token|error|error_description)=/.test(search + hash)
+        ? React.createElement(Login)
+        : React.createElement(PortalChooser);
+    }),
+    errorElement: routeErrorElement,
+  },
+  ...portalNames.flatMap(portal => [
+    {
+      path: '/' + portal + '/login',
+      element: React.createElement(Login, { key: portal, portal }),
+      errorElement: routeErrorElement,
+    },
+    {
+      path: '/' + portal + '/register',
+      element: withSuspense(() => React.createElement(Register, { key: portal, portal })),
+      errorElement: routeErrorElement,
+    },
+  ]),
+  {
+    path: '/admin/*',
+    element: React.createElement(LegacyPortal),
+  },
+  {
+    path: '/app/*',
+    element: React.createElement(LegacyPortal),
     errorElement: routeErrorElement,
   },
   {
@@ -255,16 +283,16 @@ export const router = createBrowserRouter([
   },
   {
     path: '/host/feedback',
-    element: withSuspense(() => React.createElement(HTELayout, null, React.createElement(HTEEvaluations))),
+    element: React.createElement(PortalGuard, { portal: 'hte' }, withSuspense(() => React.createElement(HTELayout, null, React.createElement(HTEEvaluations)))),
     errorElement: routeErrorElement,
   },
   {
     path: '/dashboard',
-    element: React.createElement(Navigate, { to: '/app', replace: true }),
+    element: React.createElement(Navigate, { to: '/trainee', replace: true }),
   },
   {
-    path: '/app',
-    element: withSuspense(EmployeeLayout),
+    path: '/trainee',
+    element: React.createElement(PortalGuard, { portal: 'trainee' }, withSuspense(EmployeeLayout)),
     errorElement: routeErrorElement,
     children: [
       { index: true, element: withSuspense(Dashboard) },
@@ -284,8 +312,8 @@ export const router = createBrowserRouter([
     ],
   },
   {
-    path: '/admin',
-    Component: AdminLayout,
+    path: '/instructor',
+    element: React.createElement(PortalGuard, { portal: 'instructor' }, React.createElement(AdminLayout)),
     errorElement: routeErrorElement,
     children: [
       { index: true, element: withSuspense(AdminDashboard) },
@@ -306,7 +334,7 @@ export const router = createBrowserRouter([
   },
   {
     path: '/hte',
-    Component: HTELayout,
+    element: React.createElement(PortalGuard, { portal: 'hte' }, React.createElement(HTELayout)),
     errorElement: routeErrorElement,
     children: [
       { index: true, element: withSuspense(HTEDashboard) },
@@ -324,15 +352,6 @@ export const router = createBrowserRouter([
   },
   {
     path: '*',
-    element: React.createElement(() => {
-      const lastRoute = typeof window !== 'undefined' ? sessionStorage.getItem('last_active_route') : null;
-      const storedUser = typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('ojt_current_user') || 'null') : null;
-      const role = (storedUser?.role || storedUser?.position || '').toLowerCase();
-      const isInstructorOrAdmin = role === 'admin' || role.includes('instructor') || role.includes('coordinator');
-      const isHte = role === 'hte' || role === 'host';
-      const fallback = isInstructorOrAdmin ? '/admin' : isHte ? '/hte' : '/app';
-      const target = (lastRoute && lastRoute.startsWith('/') && !lastRoute.startsWith('/login')) ? lastRoute : fallback;
-      return React.createElement(Navigate, { to: target, replace: true });
-    }),
+    element: React.createElement(PortalChooser, { restore: false }),
   },
 ]);

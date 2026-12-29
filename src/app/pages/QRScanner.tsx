@@ -296,7 +296,7 @@ export default function QRScanner() {
         <div>
           <button
             type="button"
-            onClick={() => navigate('/app')}
+            onClick={() => navigate('/trainee')}
             className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-600 hover:text-blue-800 mb-2 cursor-pointer transition-colors"
           >
             <ArrowLeft size={14} /> Back to Dashboard

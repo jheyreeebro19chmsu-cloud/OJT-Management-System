@@ -654,7 +654,7 @@ export function AdminEmployees() {
   const docMonitoringPerPage = 10;
 
   useEffect(() => {
-    if (location.pathname === '/admin/documents' || searchParams.get('tab') === 'documents') {
+    if (location.pathname === '/instructor/documents' || searchParams.get('tab') === 'documents') {
       setActiveCategoryTab('documents');
       if (searchParams.get('view') === 'missing' && canFilterGroups) setDocViewMode('gaps');
     } else if (searchParams.get('tab') === 'pending') {

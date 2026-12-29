@@ -61,11 +61,11 @@ export function HTELayout({ children, hteCompany }: HTELayoutProps) {
 
   useEffect(() => {
     if (!currentUser) {
-      navigate('/login', { replace: true });
+      navigate('/hte/login', { replace: true });
     } else if (currentUser.role === 'admin') {
-      navigate('/admin', { replace: true });
+      navigate('/instructor', { replace: true });
     } else if (currentUser.role === 'employee' || (currentUser as any).role === 'trainee') {
-      navigate('/app', { replace: true });
+      navigate('/trainee', { replace: true });
     }
   }, [currentUser, navigate]);
 
@@ -107,7 +107,7 @@ export function HTELayout({ children, hteCompany }: HTELayoutProps) {
 
   const confirmLogout = () => {
     logout();
-    navigate('/login', { replace: true });
+    navigate('/hte/login', { replace: true });
   };
 
   const renderSidebarContent = (isMobile = false) => (

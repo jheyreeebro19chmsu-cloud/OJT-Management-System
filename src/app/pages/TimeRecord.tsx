@@ -1009,7 +1009,7 @@ export function TimeRecord() {
               </span>
               <button
                 type="button"
-                onClick={() => navigate('/app/documents')}
+                onClick={() => navigate('/trainee/documents')}
                 className="px-5 py-3 rounded-2xl bg-violet-600 hover:bg-violet-700 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shadow-md shadow-violet-500/20 transition-all cursor-pointer"
               >
                 <FileCheck size={16} />
@@ -1534,7 +1534,7 @@ export function TimeRecord() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button
-                onClick={() => navigate('/app/records?view=monthly_dttr')}
+                onClick={() => navigate('/trainee/records?view=monthly_dttr')}
                 className="w-full py-3 bg-emerald-600 text-white rounded-2xl font-semibold text-sm hover:bg-emerald-700 transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer"
               >
                 <FileCheck size={15} />
@@ -1542,7 +1542,7 @@ export function TimeRecord() {
               </button>
 
               <button
-                onClick={() => navigate('/app')}
+                onClick={() => navigate('/trainee')}
                 className="w-full py-3 bg-blue-700 text-white rounded-2xl font-semibold text-sm hover:bg-blue-800 transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer"
               >
                 <CheckCircle size={15} />

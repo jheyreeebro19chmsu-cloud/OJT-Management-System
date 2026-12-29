@@ -1,3 +1,4 @@
+import { accountRole } from '../utils/portals';
 import { fetchDtrHistory, withDtrHistory } from '../utils/dtrHistory';
 import { deploymentPatch, isInstructorSession, traineeRestrictions } from '../utils/traineeAccess';
 import { sameRequirementTitle, type RequirementPhase } from '../data/requirementPhases';
@@ -1831,16 +1832,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
           // Wait for Supabase Auth session restoration so RLS evaluates with authenticated instructor privileges
           const pathname = typeof window !== 'undefined' ? window.location.pathname : '';
           const isOAuthCallbackRoute = pathname.startsWith('/oauth-callback');
-          const isRegisterRoute = pathname.startsWith('/register');
+          const authPage = pathname.match(/^\/(?:(?:trainee|instructor|hte)\/)?(register|login)\/?$/i)?.[1]?.toLowerCase();
+          const isRegisterRoute = authPage === 'register';
           const isAuthRoute =
             pathname === '/' ||
-            pathname.startsWith('/login') ||
+            authPage === 'login' ||
             isRegisterRoute ||
             pathname.startsWith('/reset-password') ||
             isOAuthCallbackRoute;
 
           const isLoginScreenOnly =
-            !currentUser && (pathname === '/' || pathname.startsWith('/login'));
+            !currentUser && (pathname === '/' || authPage === 'login');
 
           if ((isOAuthCallbackRoute || isLoginScreenOnly) && !currentUser) {
             if (isMounted) {
@@ -1896,8 +1898,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
                     setRawCurrentUser(null);
                     supabase.auth.signOut().catch(() => {});
                     toast.error('Your account was removed from the system. Please start a new registration.');
-                    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/app')) {
-                      window.location.replace('/register?role=trainee');
+                    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/trainee')) {
+                      window.location.replace('/trainee/register');
                     }
                   }
                 }
@@ -2410,7 +2412,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           supabase.auth.signOut().catch(() => {});
           toast.error('Your account has been removed from the system. Redirecting to registration...');
           if (typeof window !== 'undefined') {
-            window.location.replace('/register?role=trainee');
+            window.location.replace('/trainee/register');
           }
         }
       } else if (type === 'evaluation_updated' && Array.isArray(payload.evaluations)) {
@@ -3160,24 +3162,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       plainPassword: string
     ): User | null => {
       if (emp) {
-        const posLower = (emp.position || '').toLowerCase();
-        const roleLower = ((emp as any).role || '').toLowerCase();
-        const isInstructor =
-          roleLower === 'admin' ||
-          roleLower === 'instructor' ||
-          emp.position === 'OJT Instructor' ||
-          emp.position === 'Administrator' ||
-          posLower.includes('instructor') ||
-          posLower.includes('coordinator');
-        const isHTE =
-          roleLower === 'hte' ||
-          roleLower === 'host' ||
-          emp.position === 'HTE Representative' ||
-          emp.position === 'Training Supervisor' ||
-          posLower.includes('hte') ||
-          posLower.includes('supervisor') ||
-          posLower.includes('representative');
-        const role: User['role'] = isInstructor ? 'admin' : isHTE ? 'hte' : 'employee';
+        const role = accountRole(emp);
         const authAvatar = authUser?.user_metadata?.avatar_url || authUser?.user_metadata?.picture;
         const resolvedPhoto = emp.photo || authAvatar || '';
         const user: User = {
@@ -3718,60 +3703,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     }
 
-    const pendingRole =
-      explicitRole ||
-      (typeof window !== 'undefined' ? (localStorage.getItem('pending_oauth_role') as any) : null) ||
-      authUser.user_metadata?.role;
-
     if (matchedEmp) {
       if (authId && matchedEmp.userId !== authId) {
         matchedEmp.userId = authId;
       }
 
-      const isInstructor =
-        pendingRole === 'admin' ||
-        matchedEmp.role === 'admin' ||
-        matchedEmp.position === 'OJT Instructor' ||
-        matchedEmp.position === 'Administrator' ||
-        (matchedEmp.position && matchedEmp.position.toLowerCase().includes('instructor')) ||
-        (matchedEmp.position && matchedEmp.position.toLowerCase().includes('admin'));
-      const isHTE =
-        pendingRole === 'hte' ||
-        matchedEmp.role === 'hte' ||
-        matchedEmp.role === 'host' ||
-        matchedEmp.position === 'HTE Representative' ||
-        matchedEmp.position === 'Training Supervisor' ||
-        (matchedEmp.position && matchedEmp.position.toLowerCase().includes('hte'));
-      const role: User['role'] = isInstructor ? 'admin' : isHTE ? 'hte' : 'employee';
-
-      // If user specifically signed in as Instructor, ensure their employee record has role admin
-      if (pendingRole === 'admin' && (matchedEmp.role !== 'admin' || matchedEmp.position !== 'OJT Instructor')) {
-        matchedEmp.role = 'admin';
-        matchedEmp.position = 'OJT Instructor';
-        if (useSupabase) {
-          Promise.resolve(
-            supabase.from('employees').update({
-              position: 'OJT Instructor',
-              application_status: 'approved',
-            }).eq('id', matchedEmp.id)
-          ).catch((syncErr) => console.warn('Failed syncing instructor role to DB:', syncErr));
-        }
-      }
-
-      // If user specifically signed in as HTE, ensure their employee record has role hte
-      if (pendingRole === 'hte' && matchedEmp.role !== 'hte') {
-        matchedEmp.role = 'hte';
-        matchedEmp.position = 'HTE Representative';
-        if (useSupabase) {
-          Promise.resolve(
-            supabase.from('employees').update({
-              position: 'HTE Representative',
-              application_status: 'approved',
-            }).eq('id', matchedEmp.id)
-          ).catch((syncErr) => console.warn('Failed syncing HTE role to DB:', syncErr));
-        }
-      }
-
+      const role = accountRole(matchedEmp);
       const oauthPhoto = authUser.user_metadata?.avatar_url || authUser.user_metadata?.picture;
       if (oauthPhoto && !matchedEmp.photo && !matchedEmp.faceRegistered) {
         matchedEmp.photo = oauthPhoto;

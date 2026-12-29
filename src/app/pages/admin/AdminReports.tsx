@@ -4,7 +4,8 @@ import { isTraineeRole } from '../../utils/hteLocation';
 import { canFilterAcademics, emptyGroup, groupLabel, matchesGroup } from '../../utils/academicGroups';
 import { attendanceRows } from '../../utils/reportRecords';
 import { downloadReport } from '../../utils/reportCsv';
-import { consolidateTraineeAttendance, sumRenderedHours } from '../../utils/ojtAttendanceSummary';
+import { traineeAttendanceReport } from '../../utils/traineeAttendanceReport';
+import { sumRenderedHours } from '../../utils/ojtAttendanceSummary';
 import {
   BarChart2,
   Download,
@@ -289,7 +290,7 @@ export function AdminReports() {
   const [traineeSortBy, setTraineeSortBy] = useState<'hours' | 'monthHours' | 'name' | 'progress' | 'present' | 'late'>('hours');
   const [traineePage, setTraineePage] = useState(1);
   const [traineePerPage, setTraineePerPage] = useState(8);
-  const [selectedTraineeModal, setSelectedTraineeModal] = useState<{ emp: Employee; stats: any } | null>(null);
+  const [modalEmployeeId, setModalEmployeeId] = useState<string | null>(null);
 
   // Evaluation Filters
   const [evalSearch, setEvalSearch] = useState('');
@@ -306,12 +307,15 @@ export function AdminReports() {
     const opts = [{ value: 'all', label: 'All Months / Dates' }];
     for (let i = 0; i < 12; i++) {
       const d = new Date();
-      d.setMonth(d.getMonth() - i);
+      d.setMonth(d.getMonth() - i, 1);
       const val = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
       opts.push({ value: val, label: d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) });
     }
     return opts;
   }, []);
+
+  const monthLabel = monthOptions.find(option => option.value === selectedMonth)?.label || selectedMonth;
+  const attendanceScope = selectedAcademicYear === 'all' ? 'All years' : 'AY ' + selectedAcademicYear;
 
   const reportStudents = useMemo(() => employees.filter(e => e.active && isTraineeRole(e))
     .sort((a, b) => a.name.localeCompare(b.name)), [employees]);
@@ -366,27 +370,10 @@ export function AdminReports() {
   }, [selectedEmpId, searchedTraineeEmployees, traineeEmployees]);
 
   // Collapse employee aliases and saved DTR snapshots before summing days.
-  const attendanceByTrainee = useMemo(() => {
-    const yearRecords = timeRecords.filter(r =>
-      selectedAcademicYear === 'all' || !r.academicYear || r.academicYear === selectedAcademicYear
-    );
-    return activeScopeTrainees.map(emp => {
-      const employeeIds = [emp.id, emp.employeeId, emp.email];
-      const ids = new Set(employeeIds.filter(Boolean).map(id => id!.trim().toLowerCase()));
-      const records = yearRecords.filter(r => ids.has(r.employeeId?.trim().toLowerCase()));
-      const summary = consolidateTraineeAttendance({
-        employeeIds, timeRecords: records, monthlyDttrs,
-        workStartTime: settings?.workStartTime, workEndTime: settings?.workEndTime,
-        includeLocalBackups: false,
-      });
-      const monthRecs = summary.records.filter(r => selectedMonth === 'all' || r.monthKey === selectedMonth);
-      // Disapproved entries stay visible in the status filter but contribute no time.
-      const disapproved = records.filter(r => r.approvalStatus === 'disapproved' &&
-        (selectedMonth === 'all' || r.date.startsWith(selectedMonth)))
-        .map(r => ({ ...r, employeeId: emp.id, totalHours: 0, renderedMinutes: 0 }));
-      return { emp, summary, monthRecs, disapproved };
-    });
-  }, [timeRecords, monthlyDttrs, activeScopeTrainees, selectedAcademicYear, selectedMonth,
+  const attendanceByTrainee = useMemo(() => traineeAttendanceReport(
+    activeScopeTrainees, timeRecords, monthlyDttrs, selectedAcademicYear, selectedMonth,
+    settings?.workStartTime, settings?.workEndTime,
+  ), [timeRecords, monthlyDttrs, activeScopeTrainees, selectedAcademicYear, selectedMonth,
       settings?.workStartTime, settings?.workEndTime]);
 
   const filteredRecords = useMemo(() => attendanceByTrainee
@@ -413,8 +400,8 @@ export function AdminReports() {
       return {
         day: String(day),
         hours: totalHrs,
-        present: recs.filter((r) => r.status === 'present' || r.status === 'overtime').length,
-        late: recs.filter((r) => r.status === 'late').length,
+        present: recs.filter((r) => 'punctuality' in r && r.punctuality === 'present').length,
+        late: recs.filter((r) => 'punctuality' in r && r.punctuality === 'late').length,
       };
     });
   }, [countedRecords, selectedMonth]);
@@ -422,7 +409,7 @@ export function AdminReports() {
   // Per-employee attendance summary with accurate record matching and lifetime/monthly breakdown
   const employeeSummary = useMemo(() => {
     return attendanceByTrainee
-      .map(({ emp, summary, monthRecs }) => {
+      .map(({ emp, summary, selected, monthRecs }) => {
         const allEmpRecs = summary.records;
         const allTotalHours = summary.cumulativeHours;
         const monthTotalHours = sumRenderedHours(monthRecs);
@@ -430,10 +417,6 @@ export function AdminReports() {
         const progress = Math.min(100, Math.max(0, (allTotalHours / requiredHours) * 100));
         const remainingHours = Math.max(0, requiredHours - allTotalHours);
 
-        const present = monthRecs.filter((r) => r.status === 'present' || r.status === 'overtime').length;
-        const late = monthRecs.filter((r) => r.status === 'late').length;
-        const allPresent = allEmpRecs.filter((r) => r.status === 'present' || r.status === 'overtime').length;
-        const allLate = allEmpRecs.filter((r) => r.status === 'late').length;
         const absent = monthRecs.filter(r => r.status === 'absent').length;
 
         return {
@@ -444,10 +427,9 @@ export function AdminReports() {
           requiredHours,
           remainingHours,
           progress,
-          present,
-          late,
-          allPresent,
-          allLate,
+          present: summary.presentCount,
+          late: summary.lateCount,
+          monthSummary: selected,
           absent,
           records: monthRecs,
           allRecords: allEmpRecs,
@@ -455,6 +437,9 @@ export function AdminReports() {
       })
       .sort((a, b) => b.allTotalHours - a.allTotalHours || b.monthTotalHours - a.monthTotalHours);
   }, [attendanceByTrainee]);
+
+  const modalStats = modalEmployeeId ? employeeSummary.find(row => row.emp.id === modalEmployeeId) : undefined;
+  const selectedTraineeModal = modalStats ? { emp: modalStats.emp, stats: modalStats } : null;
 
   const filteredEmployeeSummary = useMemo(() => {
     let list = employeeSummary;
@@ -494,8 +479,8 @@ export function AdminReports() {
   }, [traineePage, totalTraineePages]);
 
   const totalHours = sumRenderedHours(countedRecords);
-  const presentCount = countedRecords.filter((r) => r.status === 'present' || r.status === 'overtime').length;
-  const lateCount = countedRecords.filter((r) => r.status === 'late').length;
+  const presentCount = countedRecords.filter((r) => 'punctuality' in r && r.punctuality === 'present').length;
+  const lateCount = countedRecords.filter((r) => 'punctuality' in r && r.punctuality === 'late').length;
   const avgHoursPerDay = countedRecords.length > 0 ? totalHours / countedRecords.length : 0;
 
   // Approval counts & filtered detailed records
@@ -837,7 +822,7 @@ export function AdminReports() {
           </div>
 
           {canFilterGroups && (
-            <Link to="/admin/documents?view=missing" className="rounded-xl px-3 py-2 text-xs font-bold text-rose-800 bg-rose-50">
+            <Link to="/instructor/documents?view=missing" className="rounded-xl px-3 py-2 text-xs font-bold text-rose-800 bg-rose-50">
               Missing Requirements
             </Link>
           )}
@@ -1655,7 +1640,7 @@ export function AdminReports() {
                       title="Click to sort by Attendance"
                     >
                       <div className="flex items-center justify-center gap-1.5">
-                        <span>Attendance Logs</span>
+                        <span>Attendance · {attendanceScope}</span>
                         <ArrowUpDown size={12} className={traineeSortBy === 'present' || traineeSortBy === 'late' ? 'text-blue-600' : 'text-slate-400'} />
                       </div>
                     </th>
@@ -1672,7 +1657,7 @@ export function AdminReports() {
                     return (
                       <tr
                         key={emp.id}
-                        onClick={() => setSelectedTraineeModal({ emp, stats: summaryItem })}
+                        onClick={() => setModalEmployeeId(emp.id)}
                         className="hover:bg-blue-50/70 even:bg-slate-50/40 transition-colors cursor-pointer group"
                         title="Click to view detailed trainee attendance & DTTR"
                       >
@@ -1778,18 +1763,22 @@ export function AdminReports() {
                         <td className="py-3.5 px-4 text-center border-r border-slate-150">
                           <div className="inline-flex flex-col gap-1 items-center">
                             <div className="inline-flex items-center gap-1.5">
-                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-black bg-emerald-100 text-emerald-800 border border-emerald-300" title="Present Logs this month">
+                              <span className="inline-flex whitespace-nowrap items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-black bg-emerald-100 text-emerald-800 border border-emerald-300" title={attendanceScope + ' · On-time days'}>
                                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
                                 {present} Present
                               </span>
-                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-black bg-amber-100 text-amber-800 border border-amber-300" title="Late Logs this month">
+                              <span className="inline-flex whitespace-nowrap items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-black bg-amber-100 text-amber-800 border border-amber-300" title={attendanceScope + ' · Late days'}>
                                 <span className="w-1.5 h-1.5 rounded-full bg-amber-600"></span>
                                 {late} Late
                               </span>
                             </div>
-                            <span className="text-[10px] text-slate-500 font-semibold">
-                              All-time: {summaryItem.allPresent} Pres / {summaryItem.allLate} Late
-                            </span>
+                            {selectedMonth !== 'all' && (
+                              <span className="text-[10px] text-slate-500 font-semibold">
+                                {summaryItem.monthSummary
+                                  ? summaryItem.monthSummary.shortLabel + ' · ' + summaryItem.monthSummary.presentCount + ' present / ' + summaryItem.monthSummary.lateCount + ' late'
+                                  : monthLabel + ' · No logs'}
+                              </span>
+                            )}
                           </div>
                         </td>
 
@@ -1839,7 +1828,7 @@ export function AdminReports() {
                         <td className="py-3.5 px-4 text-center" onClick={(e) => e.stopPropagation()}>
                           <button
                             type="button"
-                            onClick={() => setSelectedTraineeModal({ emp, stats: summaryItem })}
+                            onClick={() => setModalEmployeeId(emp.id)}
                             className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-blue-700 hover:text-white bg-blue-50 hover:bg-blue-600 border border-blue-200 rounded-xl transition-all cursor-pointer shadow-2xs"
                             title="View Full Trainee Attendance Record & DTTR"
                           >
@@ -2603,7 +2592,7 @@ export function AdminReports() {
         {selectedTraineeModal && (
           <div
             className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
-            onClick={(e) => e.target === e.currentTarget && setSelectedTraineeModal(null)}
+            onClick={(e) => e.target === e.currentTarget && setModalEmployeeId(null)}
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
@@ -2633,14 +2622,14 @@ export function AdminReports() {
                     onClick={() => {
                       setSelectedEmpId(selectedTraineeModal.emp.id);
                       setActiveTab('monthly_dttr');
-                      setSelectedTraineeModal(null);
+                      setModalEmployeeId(null);
                     }}
                     className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer"
                   >
                     <FileText size={13} /> View Full DTTR
                   </button>
                   <button
-                    onClick={() => setSelectedTraineeModal(null)}
+                    onClick={() => setModalEmployeeId(null)}
                     className="p-2 text-gray-400 hover:text-gray-600 rounded-xl hover:bg-gray-100 transition-colors cursor-pointer"
                   >
                     <X size={18} />
@@ -2680,7 +2669,7 @@ export function AdminReports() {
                     <p className="text-lg font-black text-blue-900 mt-0.5">{selectedTraineeModal.stats.allTotalHours.toFixed(2)}h</p>
                   </div>
                   <div className="p-3 bg-emerald-50/60 border border-emerald-100 rounded-xl text-center">
-                    <p className="text-[10px] uppercase font-bold text-emerald-600">This Month</p>
+                    <p className="text-[10px] uppercase font-bold text-emerald-600">{monthLabel}</p>
                     <p className="text-lg font-black text-emerald-900 mt-0.5">{selectedTraineeModal.stats.monthTotalHours.toFixed(2)}h</p>
                   </div>
                   <div className="p-3 bg-gray-50 border border-gray-200 rounded-xl text-center">
@@ -2713,13 +2702,13 @@ export function AdminReports() {
 
                 {/* Attendance Summary */}
                 <div className="space-y-2">
-                  <h4 className="text-xs font-bold text-gray-800 uppercase tracking-wider">Attendance Logs Breakdown</h4>
+                  <h4 className="text-xs font-bold text-gray-800 uppercase tracking-wider">Attendance · {attendanceScope}</h4>
                   <div className="grid grid-cols-3 gap-2">
                     <div className="p-2.5 bg-green-50 border border-green-200 rounded-xl text-center">
-                      <span className="text-xs font-bold text-green-800">{selectedTraineeModal.stats.allPresent} Present</span>
+                      <span className="text-xs font-bold text-green-800">{selectedTraineeModal.stats.present} Present</span>
                     </div>
                     <div className="p-2.5 bg-orange-50 border border-orange-200 rounded-xl text-center">
-                      <span className="text-xs font-bold text-orange-800">{selectedTraineeModal.stats.allLate} Late</span>
+                      <span className="text-xs font-bold text-orange-800">{selectedTraineeModal.stats.late} Late</span>
                     </div>
                     <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-center">
                       <span className="text-xs font-bold text-slate-700">{selectedTraineeModal.stats.allRecords.length} Total Logs</span>
@@ -2735,7 +2724,7 @@ export function AdminReports() {
                   onClick={() => {
                     setSelectedEmpId(selectedTraineeModal.emp.id);
                     setActiveTab('monthly_dttr');
-                    setSelectedTraineeModal(null);
+                    setModalEmployeeId(null);
                   }}
                   className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
                 >
@@ -2743,7 +2732,7 @@ export function AdminReports() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSelectedTraineeModal(null)}
+                  onClick={() => setModalEmployeeId(null)}
                   className="px-4 py-2 bg-gray-200 hover:bg-gray-300 text-gray-700 rounded-xl text-xs font-bold transition-colors cursor-pointer"
                 >
                   Close

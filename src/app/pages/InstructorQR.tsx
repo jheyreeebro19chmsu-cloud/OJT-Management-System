@@ -26,7 +26,7 @@ export default function InstructorQR() {
     <div className="p-4 sm:p-6 pb-24 max-w-2xl mx-auto">
       <button
         type="button"
-        onClick={() => navigate('/admin')}
+        onClick={() => navigate('/instructor')}
         className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-600 hover:text-blue-800 mb-3 cursor-pointer transition-colors"
       >
         <ArrowLeft size={14} /> Back to Dashboard

@@ -1213,7 +1213,7 @@ export function Profile() {
                 )}
                 <div className="mt-3 pt-3 border-t border-slate-200/50 flex justify-end">
                   <Link
-                    to="/app/evaluation"
+                    to="/trainee/evaluation"
                     className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-700 hover:text-blue-900 bg-white/80 hover:bg-white px-3 py-1.5 rounded-xl transition-all shadow-xs"
                   >
                     <Award size={13} /> Open OJT Questionnaire →

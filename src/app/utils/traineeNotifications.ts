@@ -56,7 +56,7 @@ export function computeTraineeOjtNotifications(
         timeLabel: timeStr,
         timestamp: now.toISOString(),
         actionText: 'Clock Out Now',
-        actionRoute: '/app/time-record',
+        actionRoute: '/trainee/time-record',
         isDismissable: false,
       });
     } else if (!todayRecord?.timeIn) {
@@ -69,7 +69,7 @@ export function computeTraineeOjtNotifications(
         timeLabel: timeStr,
         timestamp: now.toISOString(),
         actionText: 'Open DTR',
-        actionRoute: '/app/time-record',
+        actionRoute: '/trainee/time-record',
         isDismissable: true,
       });
     }
@@ -86,7 +86,7 @@ export function computeTraineeOjtNotifications(
       timeLabel: timeStr,
       timestamp: now.toISOString(),
       actionText: 'Submit Time Out',
-      actionRoute: '/app/time-record',
+      actionRoute: '/trainee/time-record',
       isDismissable: false,
     });
   }
@@ -102,7 +102,7 @@ export function computeTraineeOjtNotifications(
       timeLabel: timeStr,
       timestamp: now.toISOString(),
       actionText: 'Record Time In',
-      actionRoute: '/app/time-record',
+      actionRoute: '/trainee/time-record',
       isDismissable: true,
     });
   }
@@ -119,7 +119,7 @@ export function computeTraineeOjtNotifications(
       timeLabel: `${remainingHours.toFixed(1)}h left`,
       timestamp: now.toISOString(),
       actionText: 'View Records',
-      actionRoute: '/app/records',
+      actionRoute: '/trainee/records',
       isDismissable: true,
     });
   } else if (remainingHours === 0 && totalHoursRendered > 0) {
@@ -132,7 +132,7 @@ export function computeTraineeOjtNotifications(
       timeLabel: '100% Done',
       timestamp: now.toISOString(),
       actionText: 'View Documents',
-      actionRoute: '/app/documents',
+      actionRoute: '/trainee/documents',
       isDismissable: true,
     });
   }

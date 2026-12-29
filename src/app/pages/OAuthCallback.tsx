@@ -1,3 +1,4 @@
+import { accountRole } from '../utils/portals';
 import React, { useEffect, useState, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { AlertCircle, ArrowLeft, CheckCircle2, RefreshCw } from 'lucide-react';
@@ -144,7 +145,7 @@ export default function OAuthCallback() {
         const pendingRole = urlRole || storedRole;
 
         // Preload destination route chunk in parallel right away so navigation is 0ms
-        preloadRoute(pendingRole === 'admin' ? '/admin' : pendingRole === 'hte' ? '/hte' : '/app');
+        preloadRoute(pendingRole === 'admin' ? '/instructor' : pendingRole === 'hte' ? '/hte' : '/trainee');
         preloadRoute('/register');
 
         let session: any = null;
@@ -303,7 +304,7 @@ export default function OAuthCallback() {
               localStorage.removeItem('oauth_family_name');
               localStorage.removeItem('oauth_photo');
               localStorage.removeItem('oauth_user_id');
-              const targetPath = loggedInUser.role === 'admin' ? '/admin' : loggedInUser.role === 'hte' ? '/hte' : '/app';
+              const targetPath = loggedInUser.role === 'admin' ? '/instructor' : loggedInUser.role === 'hte' ? '/hte' : '/trainee';
               navigate(targetPath, { replace: true });
               return;
             }
@@ -391,27 +392,6 @@ export default function OAuthCallback() {
           } catch {}
         }
 
-        // Fallback to authUser user_metadata if role was already set in user metadata
-        if (!dbEmp && !dbHost && authUser.user_metadata?.role === 'admin') {
-          dbEmp = {
-            id: authUser.id,
-            name: fullName,
-            email,
-            position: 'OJT Instructor',
-            role: 'admin',
-            employee_id: authUser.user_metadata?.employee_id || `ADM-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`,
-            photo: photoUrl,
-          };
-        } else if (!dbEmp && !dbHost && authUser.user_metadata?.role === 'hte') {
-          dbHost = {
-            id: authUser.id,
-            name: fullName,
-            email,
-            position: 'HTE Representative',
-            company_name: 'Host Training Establishment',
-          };
-        }
-
         clearTimeout(watchdogTimer);
 
         // ═══════════════════════════════════════════════════════════════════════
@@ -430,23 +410,7 @@ export default function OAuthCallback() {
           localStorage.removeItem('oauth_user_id');
 
           if (dbEmp) {
-            const isInstructor =
-              pendingRole === 'admin' ||
-              dbEmp.role === 'admin' ||
-              dbEmp.position === 'OJT Instructor' ||
-              dbEmp.position === 'Administrator' ||
-              (dbEmp.position && String(dbEmp.position).toLowerCase().includes('instructor')) ||
-              (dbEmp.position && String(dbEmp.position).toLowerCase().includes('admin'));
-
-            const isHte =
-              pendingRole === 'hte' ||
-              dbEmp.role === 'hte' ||
-              dbEmp.role === 'host' ||
-              dbEmp.position === 'HTE Representative' ||
-              dbEmp.position === 'Training Supervisor' ||
-              (dbEmp.position && String(dbEmp.position).toLowerCase().includes('hte'));
-
-            const role: User['role'] = pendingRole === 'admin' ? 'admin' : pendingRole === 'hte' ? 'hte' : isInstructor ? 'admin' : isHte ? 'hte' : 'employee';
+            const role = accountRole(dbEmp);
             const resolvedHteComp = (() => {
               if (dbEmp.company_name) return dbEmp.company_name;
               if (email.includes('reejhey') || dbEmp.id === '95558630-499b-4aac-b869-ba64b0694e8c') return 'Printing Services';
@@ -477,7 +441,7 @@ export default function OAuthCallback() {
               localStorage.setItem('ojt_hte_company', comp);
             }
 
-            const targetPath = role === 'admin' ? '/admin' : role === 'hte' ? '/hte' : '/app';
+            const targetPath = role === 'admin' ? '/instructor' : role === 'hte' ? '/hte' : '/trainee';
             navigate(targetPath, { replace: true });
             return;
           }
@@ -532,7 +496,7 @@ export default function OAuthCallback() {
           sessionStorage.setItem('oauth_pending', 'true');
           sessionStorage.setItem('oauth_is_google', 'true');
 
-          navigate('/register?role=admin', { replace: true });
+          navigate('/instructor/register', { replace: true });
           return;
         }
 
@@ -554,7 +518,7 @@ export default function OAuthCallback() {
           sessionStorage.setItem('oauth_pending', 'true');
           sessionStorage.setItem('oauth_is_google', 'true');
 
-          navigate('/register?role=hte', { replace: true });
+          navigate('/hte/register', { replace: true });
           return;
         }
 
@@ -579,7 +543,7 @@ export default function OAuthCallback() {
         sessionStorage.setItem('oauth_pending', 'true');
         sessionStorage.setItem('oauth_is_google', 'true');
 
-        navigate('/register?role=trainee', { replace: true });
+        navigate('/trainee/register', { replace: true });
       } catch (err: any) {
         console.error('OAuth callback processing error:', err);
         clearTimeout(watchdogTimer);
